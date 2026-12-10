@@ -24,7 +24,8 @@ const live = liveAt >= 0 ? args.splice(liveAt, 2)[1] : null;
 const only = args[0] || '';
 
 const require = createRequire(import.meta.url);
-const pwCore = process.env.PLAYWRIGHT_CORE || '/Applications/MAMP/htdocs/intercom-rocket/page/node_modules/playwright-core';
+const pwCore = process.env.PLAYWRIGHT_CORE;
+if (!pwCore) { console.error('Set PLAYWRIGHT_CORE to a playwright-core folder (and PW_CHROME to a headless shell if needed).'); process.exit(2); }
 const { chromium } = require(pwCore);
 const shellCandidates = [process.env.KEMPT_SHELL,
   ...['1254', '1243', '1228'].map(r => join(homedir(), 'Library/Caches/ms-playwright/chromium_headless_shell-' + r + '/chrome-headless-shell-mac-arm64/chrome-headless-shell'))].filter(Boolean);

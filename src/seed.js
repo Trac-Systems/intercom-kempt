@@ -6,7 +6,8 @@ import { createHash } from 'node:crypto';
 let WORDS, INDEX;
 function load() {
   if (INDEX) return;
-  const text = readFileSync(new URL('./bip39-english.txt', import.meta.url), 'utf8');
+  // Normalise line endings first: a Windows checkout may turn LF into CRLF.
+  const text = readFileSync(new URL('./bip39-english.txt', import.meta.url), 'utf8').replace(/\r\n/gu, '\n');
   if (createHash('sha256').update(text).digest('hex') !== '2f5eed53a4727b4bf8880d8f3f199efc90e58503646d9ff8eff3a2ed3b24dbda') throw new Error('BIP39 word list damaged');
   WORDS = text.trim().split('\n');
   INDEX = new Map(WORDS.map((w, i) => [w, i]));
