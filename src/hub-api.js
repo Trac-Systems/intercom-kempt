@@ -1,0 +1,92 @@
+// Client for the AgentHub app API (hub >= 0.2.43). Loopback only. Kempt works without it (standalone).
+
+const LOOPBACK = /^http:\/\/(127\.0\.0\.1|\[::1\]|localhost):\d{1,5}\/app-api\/v1$/u;
+const TIMEOUT_MS = 5000;
+const QUEUE_MAX = 20;
+
+export class HubError extends Error {
+  constructor(status, message) { super(message); this.status = status; }
+}
+
+/** Reads the hub settings from env. Returns null when Kempt runs without AgentHub app API. */
+export function hubFromEnv(env = process.env) {
+  const base = env.AGENTHUB_APP_API, token = env.AGENTHUB_APP_TOKEN;
+  if (typeof base !== 'string' || typeof token !== 'string' || !LOOPBACK.test(base) || token.length < 16) return null;
+  return { base, token };
+}
+
+/** Optional features the person turned on for this app in AgentHub. */
+export function featuresFromEnv(env = process.env) {
+  return new Set(String(env.AGENTHUB_FEATURES ?? '').split(',').map(s => s.trim()).filter(s => /^[a-z0-9-]{2,30}$/u.test(s)));
+}
+
+/**
+ * Creates the authenticated client for the loopback app API.
+ * Alerts are queued (bounded, serialized) and retried on the next send; summaries are attempted once per call.
+ */
+export function createHub(config, { fetchImpl = globalThis.fetch, log = () => {} } = {}) {
+  const queue = [];
+  async function call(method, path, body) {
+    if (!config) throw new HubError(503, 'AgentHub is not connected');
+    let res;
+    try {
+      res = await fetchImpl(config.base + path, {
+        method, signal: AbortSignal.timeout(TIMEOUT_MS), redirect: 'error',
+        headers: { authorization: 'Bearer ' + config.token, ...(body ? { 'content-type': 'application/json' } : {}) },
+        ...(body ? { body: JSON.stringify(body) } : {}),
+      });
+    } catch (e) { throw new HubError(503, 'AgentHub did not answer: ' + (e?.name === 'TimeoutError' ? 'timeout' : e?.message)); }
+    let data = null;
+    try { data = await res.json(); } catch { /* empty body */ }
+    if (!res.ok) throw new HubError(res.status, data?.error?.message ?? data?.message ?? 'AgentHub refused (' + res.status + ')');
+    return data;
+  }
+  // Best effort sends (alerts, summaries): keep the newest per key, bounded.
+  let sending = false;
+  async function soft(path, body, key) {
+    if (!config) return { ok: false, queued: false };
+    const previous = queue.findIndex(q => q.key === key);
+    if (previous >= 0) queue.splice(previous, 1);
+    const current = { path, body, key };
+    queue.push(current);
+    while (queue.length > QUEUE_MAX) queue.shift();
+    if (sending) return { ok: false, queued: true };
+    sending = true;
+    try {
+      let refused = false;
+      for (const item of [...queue]) {
+        if (!queue.includes(item)) continue;
+        try { await call('POST', item.path, item.body); }
+        catch (error) {
+          if (!(error.status >= 400 && error.status < 500 && error.status !== 429)) return { ok: false, queued: true };
+          if (item === current) refused = true;
+          log('AgentHub refused ' + item.path + ' (' + error.status + ').');
+        }
+        const index = queue.indexOf(item);
+        if (index >= 0) queue.splice(index, 1);
+      }
+      return { ok: !refused, queued: false };
+    } finally { sending = false; }
+  }
+  return {
+    available: !!config,
+    alert: a => soft('/alerts', a, 'alert:' + a.key),
+    clearAlert: key => soft('/alerts/clear', { key }, 'alert:' + key),
+    // Summaries are sent once per call; a newer scan replaces old data, so nothing is queued.
+    async summary(s) {
+      if (!config) return { ok: false };
+      try { return await call('POST', '/machine-summary', s); }
+      catch { return { ok: false }; }
+    },
+    task: t => call('POST', '/tasks', t),
+    machines: () => call('GET', '/machines'),
+    agents: () => call('GET', '/agents'),
+    async apps() {
+      try { return await call('GET', '/apps'); }
+      catch (error) {
+        if (error.status === 403 || error.status === 404) return null;
+        throw error;
+      }
+    },
+  };
+}

@@ -51,11 +51,11 @@ export async function status() {
   return request('GET', '/api/v1/status');
 }
 
-/** Live changes. onChange({areas, revision}); onState(connected). Returns stop(). */
-export function events(onChange, onState = () => {}) {
+/** Live changes. onChange({areas, revision}); onState(connected); onJob(job progress). Returns stop(). */
+export function events(onChange, onState = () => {}, onJob = () => {}) {
   if (isMock) {
     let off = () => {};
-    getMock().then(m => { off = m.subscribe(onChange); onState(true); });
+    getMock().then(m => { off = m.subscribe(onChange, onJob); onState(true); });
     return () => off();
   }
   let es, retry, stopped = false;
@@ -64,6 +64,7 @@ export function events(onChange, onState = () => {}) {
     es.addEventListener('open', () => onState(true));
     es.addEventListener('reset', () => onChange({ areas: ['*'] }));
     es.addEventListener('change', e => { try { onChange(JSON.parse(e.data)); } catch { /* ignore */ } });
+    es.addEventListener('job', e => { try { onJob(JSON.parse(e.data)); } catch { /* ignore */ } });
     es.addEventListener('error', () => {
       onState(false); es.close();
       if (!stopped) retry = setTimeout(open, 3000);

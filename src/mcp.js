@@ -1,3 +1,4 @@
+import { hasPrivateText } from './agent-read.js';
 import { createInterface } from 'node:readline';
 
 // Newest first. A client asking for an older revision gets that revision back (the tool surface is the same).
@@ -10,7 +11,7 @@ const MAX_LINE = 1024 * 1024;
 const rpcError = (id, code, message) => ({ jsonrpc: '2.0', id, error: { code, message } });
 
 /** Answer one decoded JSON-RPC message. Returns the response, or null for notifications.
- * @param {{tools:Tool[], info:{name:string, version:string}, instructions?:string}} server */
+ * @param {{tools:Tool[], info:{name:string, version:string}, instructions?:string, prompts?:object[]}} server */
 export async function handleRpc(server, msg) {
   if (!msg || typeof msg !== 'object' || Array.isArray(msg) || msg.jsonrpc !== '2.0' || typeof msg.method !== 'string') {
     return rpcError(msg?.id ?? null, -32600, 'Invalid request');
@@ -25,12 +26,27 @@ export async function handleRpc(server, msg) {
       const asked = params?.protocolVersion;
       return ok({
         protocolVersion: PROTOCOL_VERSIONS.includes(asked) ? asked : PROTOCOL_VERSIONS[0],
-        capabilities: { tools: { listChanged: false } },
+        capabilities: { tools: { listChanged: false }, ...(server.prompts?.length ? { prompts: { listChanged: false } } : {}) },
         serverInfo: server.info,
         ...(server.instructions ? { instructions: server.instructions } : {}),
       });
     }
     case 'ping': return ok({});
+    case 'prompts/list':
+      return ok({ prompts: (server.prompts ?? []).map(({ name, description, arguments: args }) => ({ name, description, arguments: args })) });
+    case 'prompts/get': {
+      const prompt = server.prompts?.find(p => p.name === params?.name);
+      if (!prompt) return rpcError(id, -32602, 'Unknown prompt');
+      const args = params.arguments === undefined ? {} : params.arguments;
+      const declared = prompt.arguments ?? [];
+      if (args === null || typeof args !== 'object' || Array.isArray(args) ||
+          Object.entries(args).some(([key, value]) => !declared.some(arg => arg.name === key) ||
+            typeof value !== 'string' || value.length > 1024 || /[\x00-\x1f\x7f]/u.test(value) || hasPrivateText(value)) ||
+          declared.some(arg => arg.required && (!Object.hasOwn(args, arg.name) || !args[arg.name].trim()))) {
+        return rpcError(id, -32602, 'Provide the prompt arguments without credentials.');
+      }
+      return ok({ description: prompt.description, messages: prompt.render?.(args) ?? prompt.messages });
+    }
     case 'tools/list':
       return ok({ tools: server.tools.map(({ name, description, inputSchema }) => ({ name, description, inputSchema })) });
     case 'tools/call': {
@@ -51,9 +67,9 @@ export async function handleRpc(server, msg) {
 
 /** Serve MCP over newline-delimited JSON-RPC (the MCP stdio transport). Resolves when input ends.
  * @param {{tools:Tool[], info:{name:string, version:string}, instructions?:string,
- *   input?:NodeJS.ReadableStream, output?:NodeJS.WritableStream}} options */
-export async function serveMcp({ tools, info, instructions, input = process.stdin, output = process.stdout }) {
-  const server = { tools, info, instructions };
+ *   prompts?:object[], input?:NodeJS.ReadableStream, output?:NodeJS.WritableStream}} options */
+export async function serveMcp({ tools, info, instructions, prompts, input = process.stdin, output = process.stdout }) {
+  const server = { tools, info, instructions, prompts };
   const lines = createInterface({ input, crlfDelay: Infinity });
   const write = value => { if (value) output.write(JSON.stringify(value) + '\n'); };
   const running = new Set();

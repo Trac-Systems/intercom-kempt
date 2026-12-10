@@ -1,0 +1,9 @@
+# Kempt's tests use made-up drive keys such as '0123456789ab' (12 hex digits, the format of a volume key).
+# They are not secrets. Only these exact fixture values are allowed; every other finding still counts.
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Fixture volume keys 0123456789a0 to 0123456789af"
+regexTarget = "secret"
+regexes = ['''^0123456789a[0-9a-f]$''']

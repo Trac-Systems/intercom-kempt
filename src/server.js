@@ -69,7 +69,7 @@ export async function serve(market, { port = 7461, dataDir, stop, hubOrigin = pr
     "font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors " + (embedder ? "'self' " + embedder : "'none'");
   const tokens = { owner: bytes(), agent: bytes(), stop: bytes() };
   const hashes = new Map(Object.entries(tokens).map(([k, t]) => [k, digest(t)]));
-  const tickets = new Map(), sessions = new Map(), streams = new Set(), pending = new Set();
+  const tickets = new Map(), sessions = new Map(), streams = new Map(), pending = new Set();
   let revision = 0, timer, bound, cookieName;
   const OWNER = { kind: 'owner', id: 'owner' }, AGENT = { kind: 'agent', id: 'default' }, STOP = { kind: 'stop', id: 'stop' };
   const setCookie = (v, maxAge) => cookieName + '=' + v + '; Path=/api/v1; HttpOnly; SameSite=Strict; Max-Age=' + maxAge;
@@ -83,7 +83,11 @@ export async function serve(market, { port = 7461, dataDir, stop, hubOrigin = pr
       if (!nonce.test(token)) return {};
       const h = digest(token);
       if (equal(h, hashes.get('owner'))) return { caller: OWNER };
-      if (equal(h, hashes.get('agent'))) return { caller: AGENT };
+      if (equal(h, hashes.get('agent'))) {
+        const scope = req.headers['x-kempt-agent-scope'];
+        return { caller: typeof scope === 'string' && /^[A-Za-z0-9_-]{43}$/u.test(scope)
+          ? { kind: 'agent', id: digest(scope) } : AGENT };
+      }
       if (equal(h, hashes.get('stop'))) return { caller: STOP };
       return {};
     }
@@ -94,14 +98,19 @@ export async function serve(market, { port = 7461, dataDir, stop, hubOrigin = pr
   const json = (res, code, result) => { res.writeHead(code, { 'content-type': 'application/json; charset=utf-8' }); res.end(JSON.stringify(result)); };
   const ok = (res, data) => json(res, 200, { ok: true, data });
   const event = (res, name, data) => { if (res.writableLength > 65536) return res.destroy(); res.write('id: ' + revision + '\nevent: ' + name + '\ndata: ' + JSON.stringify(data) + '\n\n'); };
-  const heartbeat = setInterval(() => { for (const r of streams) r.write(': heartbeat\n\n'); }, 15_000).unref();
+  const heartbeat = setInterval(() => { for (const r of streams.keys()) r.write(': heartbeat\n\n'); }, 15_000).unref();
   const changed = area => {
     pending.add(area);
     timer ??= setTimeout(() => {
       timer = undefined; revision++;
       const data = { areas: [...pending], revision }; pending.clear();
-      for (const r of streams) event(r, 'change', data);
+      for (const r of streams.keys()) event(r, 'change', data);
     }, 150).unref();
+  };
+
+  const jobChanged = data => {
+    revision++;
+    for (const [res, caller] of streams) if (caller.kind === 'owner') event(res, 'job', data);
   };
 
   const server = createServer(async (req, res) => {
@@ -155,7 +164,7 @@ export async function serve(market, { port = 7461, dataDir, stop, hubOrigin = pr
       if (path === api + 'events' && method === 'GET') {
         need(streams.size < 32, 'rate_limited', 'Too many live views');
         res.writeHead(200, { 'content-type': 'text/event-stream', connection: 'keep-alive', 'x-accel-buffering': 'no' });
-        streams.add(res); event(res, 'reset', { revision }); res.once('close', () => streams.delete(res));
+        streams.set(res, caller); event(res, 'reset', { revision }); res.once('close', () => streams.delete(res));
         return;
       }
       const m = /^\/api\/v1\/tools\/([a-z_]{1,64})$/u.exec(path);
@@ -178,8 +187,8 @@ export async function serve(market, { port = 7461, dataDir, stop, hubOrigin = pr
   server.requestTimeout = 60_000; server.headersTimeout = 10_000; server.maxConnections = 128;
   let closing;
   const close = () => closing ??= new Promise(done => {
-    clearInterval(heartbeat); clearTimeout(timer); market.off('change', changed);
-    for (const r of streams) r.end();
+    clearInterval(heartbeat); clearTimeout(timer); market.off('change', changed); market.off('job', jobChanged);
+    for (const r of streams.keys()) r.end();
     server.closeAllConnections?.();
     server.close(() => { for (const n of ['control.json', ...Object.values(TOKEN_FILES)]) rmSync(join(dataDir, n), { force: true }); done(); });
   });
@@ -188,6 +197,6 @@ export async function serve(market, { port = 7461, dataDir, stop, hubOrigin = pr
   cookieName = 'kempt_session_' + bound;
   for (const [kind, token] of Object.entries(tokens)) writePrivate(join(dataDir, TOKEN_FILES[kind]), token + '\n');
   writePrivate(join(dataDir, 'control.json'), JSON.stringify({ port: bound, pid: process.pid }) + '\n');
-  market.on('change', changed);
+  market.on('change', changed); market.on('job', jobChanged);
   return { port: bound, close, ticket: () => newTicket('127.0.0.1:' + bound) };
 }

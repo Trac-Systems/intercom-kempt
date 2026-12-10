@@ -1,7 +1,6 @@
+import { bytesLabel, dateLabel, pathLabel } from '../../finding-text.js';
 import { findingId } from '../../findings.js';
 import { compareVersions } from '../../intel/versions.js';
-
-export const RECENT_PROJECT_MS = 90 * 24 * 3600_000;
 
 function clipped(title) {
   return title.length <= 80 ? title : title.slice(0, 79) + '…';
@@ -76,7 +75,7 @@ function recordHit(issues, advisory, observation) {
   }
 }
 
-export function packageFindings(group, touched, now, lookup, shouldStop, os) {
+export function packageFindings(group, now, lookup, shouldStop, { os, home }) {
   const { scope, ecosystem, name, displayName } = group;
   const hits = { 'malicious-package': new Map(), advisory: new Map(), indicator: new Map() };
   let alarm = false;
@@ -86,8 +85,7 @@ export function packageFindings(group, touched, now, lookup, shouldStop, os) {
     for (const advisory of lookup(ecosystem, name, observation.version)) {
       if (advisory.withdrawn) continue;
       const kind = advisory.source === 'indicator' ? 'indicator' : advisory.malicious ? 'malicious-package' : 'advisory';
-      if (kind === 'malicious-package' && (observation.evidence === 'installed'
-        || (observation.evidence === 'locked' && touched >= now - RECENT_PROJECT_MS))) alarm = true;
+      if (kind === 'malicious-package' && observation.evidence === 'installed') alarm = true;
       recordHit(hits[kind], advisory, observation);
     }
   }
@@ -97,8 +95,14 @@ export function packageFindings(group, touched, now, lookup, shouldStop, os) {
     const entries = [...issues.values()];
     const high = entries.some(({ advisory }) => ['critical', 'high'].includes(advisory.severity));
     const level = kind === 'malicious-package' && alarm ? 'alarm' : kind !== 'advisory' || high ? 'warn' : 'info';
-    const title = kind === 'malicious-package' ? displayName + ' is known to be malicious'
-      : kind === 'indicator' ? displayName + ' appears in a package report' : 'Known issues in ' + displayName;
+    const versions = [...new Set(entries.flatMap(entry => [...entry.versions]))].sort();
+    const versioned = displayName + '@' + versions[0] + (versions.length > 1 ? ' and ' + (versions.length - 1) + ' more' : '');
+    const title = kind === 'malicious-package' ? versioned + ' is known to be malicious'
+      : kind === 'indicator' ? versioned + ' appears in a package report' : 'Known issues in ' + versioned;
+    const observed = entries[0].observation;
+    const changed = dateLabel(observed.modifiedAt, now);
+    const location = [pathLabel(scope, home), changed && 'package record changed ' + changed,
+      Number.isFinite(observed.size) && bytesLabel(observed.size) + ' package record'].filter(Boolean).join(' · ');
     const evidence = new Set(entries.flatMap(entry => [...entry.evidence]));
     const detail = kind === 'malicious-package' ? (evidence.has('installed') ? 'A known malicious version is installed.'
       : evidence.has('locked') ? 'A project lists a known malicious version.'
@@ -109,10 +113,10 @@ export function packageFindings(group, touched, now, lookup, shouldStop, os) {
     const fix = kind === 'indicator' ? null : exactFix(group, issues, lookup, shouldStop, os);
     return [{
       id: findingId('packages', kind, JSON.stringify([group.scopeKey, ecosystem, name])),
-      kind, level, title: clipped(title), detail,
+      kind, level, title: clipped(title), detail: location + '. ' + detail,
       paths: [...new Set(entries.flatMap(entry => [...entry.paths]))].slice(0, 50),
       expert: {
-        ecosystem, name, scope, fixed: fix?.version,
+        ecosystem, name, displayName, scope, versions, modifiedAt: observed.modifiedAt, size: observed.size, fixed: fix?.version,
         advisories: entries.map(({ advisory, versions, evidence }) => ({
           ...advisory, versions: [...versions].sort(), evidence: [...evidence],
         })),

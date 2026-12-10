@@ -3,13 +3,15 @@
 // beyond the few bytes that tell "encrypted or not"; never keeps a word of a recovery phrase.
 import { join, basename, extname, normalize } from 'node:path';
 import { lstat, open, readdir } from 'node:fs/promises';
+import { permissionFix, privateAction } from '../act/fixes.js';
 import { findingId } from '../findings.js';
+import { fileFacts } from '../finding-text.js';
 import { DESKTOP_WALLETS, HARDWARE_WALLETS } from '../wallet-ids.js';
 import { findSeeds } from '../seed.js';
 import { SYNCED } from './secrets.js';
 
 const stat = async p => { try { return await lstat(p); } catch { return null; } };
-const loose = st => st && process.platform !== 'win32' && (st.mode & 0o077) !== 0;
+const loose = (st, os) => st && os !== 'win32' && (st.mode & 0o077) !== 0;
 
 export function walletDirs(p) {
   const key = p.os === 'win32' ? 'win' : p.os === 'darwin' ? 'mac' : 'linux';
@@ -31,7 +33,7 @@ async function plainKeyFiles(ctx, w) {
       const st = await stat(path);
       if (!st?.isFile() || st.size > 50 << 20) continue;
       const b = await head(path, 4);
-      if (b && b.toString('latin1') !== 'BIE1' && b[0] === 0x7b) out.push({ path, why: 'Electrum wallet file without a password' });
+      if (b && b.toString('latin1') !== 'BIE1' && b[0] === 0x7b) out.push({ path, stat: st, why: 'Electrum wallet file without a password' });
     }
   }
   if (w.name === 'Solana CLI keypair') {
@@ -41,7 +43,7 @@ async function plainKeyFiles(ctx, w) {
       const st = await stat(path);
       if (!st?.isFile() || st.size < 120 || st.size > 1024) continue;
       const b = await head(path, 1);
-      if (b && b[0] === 0x5b) out.push({ path, why: 'Solana key file (always unencrypted)' });
+      if (b && b[0] === 0x5b) out.push({ path, stat: st, why: 'Unencrypted Solana key file' });
     }
   }
   return out;
@@ -86,19 +88,25 @@ export default {
   every: 12 * 3600_000,
   async run(ctx) {
     const findings = [], coverage = [], inv = { desktop: [], hardware: [], plainKeyFiles: 0 };
+    const at = Date.now();
+    const { home, os } = ctx.platform;
+    const facts = (path, st) => fileFacts(path, st, home, at) + '. ';
     for (const w of walletDirs(ctx.platform)) {
       const st = await stat(w.path);
       if (!st?.isDirectory()) continue;
       inv.desktop.push({ name: w.name, path: w.path });
       if (SYNCED.test(w.path)) findings.push({ id: findingId('wallets', 'wallet', w.path + 'sync'), kind: 'wallet', level: 'warn', title: `${w.name} data sits in a synced folder`,
-        detail: 'Copies of the wallet files go to a cloud service. If they hold keys, their safety then depends on that account.', expert: { wallet: w.name, folder: w.path }, paths: [w.path] });
-      if (loose(st)) findings.push({ id: findingId('wallets', 'wallet', w.path + 'perm'), kind: 'wallet', level: 'warn', title: `Other users can open the ${w.name} folder`,
-        detail: 'Wallet folders should be private to you.', expert: { wallet: w.name, folder: w.path, mode: (st.mode & 0o777).toString(8) }, paths: [w.path], fix: `chmod 700 "${w.path}"` });
+        detail: facts(w.path, st) + 'A sync service can copy this wallet folder. Review which files the service keeps.', expert: { wallet: w.name, folder: w.path }, paths: [w.path] });
+      const permissions = permissionFix(st, os);
+      if (loose(st, os)) findings.push({ id: findingId('wallets', 'wallet', w.path + 'perm'), kind: 'wallet', level: 'warn', title: `Other users can open the ${w.name} folder`,
+        detail: facts(w.path, st) + 'Making the folder private blocks access from other accounts on this computer.', expert: { wallet: w.name, folder: w.path, mode: (st.mode & 0o777).toString(8), permissionFix: permissions }, paths: [w.path], actions: privateAction(permissions), fix: `chmod 700 "${w.path}"` });
       for (const k of await plainKeyFiles(ctx, w)) {
         inv.plainKeyFiles++;
-        findings.push({ id: findingId('wallets', 'keystore', k.path), kind: 'keystore', level: SYNCED.test(k.path) ? 'alarm' : 'warn', title: `${k.why}`,
-          detail: 'Any program running as you, including agents, could copy this file and take the funds. Protect it with a password or keep the funds on a hardware wallet.',
-          expert: { wallet: w.name, file: k.path }, paths: [k.path], fix: w.name === 'Electrum' ? 'In Electrum: Wallet → Password, set a password (also encrypts the file).' : 'Keep only small amounts in this key, or move funds to a hardware wallet.' });
+        const keyPermissions = permissionFix(k.stat, os);
+        findings.push({ id: findingId('wallets', 'keystore', k.path), kind: 'keystore', level: SYNCED.test(k.path) ? 'alarm' : 'warn', title: k.why + ' · ' + basename(k.path),
+          detail: facts(k.path, k.stat) + (w.name === 'Electrum' ? 'Adding a password protects the stored wallet file.' :
+            'A new wallet keeps funds out of reach of anyone who copied this key.'),
+          expert: { wallet: w.name, file: k.path, modifiedAt: k.stat.mtimeMs, size: k.stat.size, permissionFix: keyPermissions }, paths: [k.path], actions: privateAction(keyPermissions), fix: w.name === 'Electrum' ? 'In Electrum: Wallet → Password, set a password (also encrypts the file).' : 'Keep only small amounts in this key, or move funds to a hardware wallet.' });
       }
     }
     coverage.push({ area: 'wallets', source: 'Desktop and command-line wallets', state: 'ok', note: inv.desktop.length + ' found' });
@@ -129,10 +137,11 @@ export default {
         files++;
         const text = await ctx.readText(path, 2 << 20);
         for (const s of findSeeds(text ?? '', { max: 2 })) {
-          findings.push({ id: findingId('wallets', 'seed-phrase', path + s.fingerprint), kind: 'seed-phrase', level: 'alarm', title: `A wallet recovery phrase is saved in “${basename(path)}”`,
-            detail: SYNCED.test(path) ? `A ${s.words}-word recovery phrase sits in a synced folder, so it is also on a cloud service. Anyone with it controls the wallet.` : `A ${s.words}-word recovery phrase sits in a plain file. Any program running as you, including agents, can read it.`,
+          findings.push({ id: findingId('wallets', 'seed-phrase', path + s.fingerprint), kind: 'seed-phrase', level: SYNCED.test(path) ? 'alarm' : 'warn', title: `A wallet recovery phrase is saved in “${basename(path)}”`,
+            detail: facts(path, st) + (SYNCED.test(path) ? `A sync service copies this file with a ${s.words}-word recovery phrase.` :
+              `The file holds a ${s.words}-word recovery phrase. Programs running as you can read it.`),
             expert: { file: path, line: s.line, words: s.words, fingerprint: s.fingerprint, synced: SYNCED.test(path) }, paths: [path],
-            fix: 'Write the phrase on paper (or metal) and keep it offline, then delete this file and empty the trash. If the file was ever synced or shared, move the funds to a new wallet.' });
+            fix: 'Move funds to a new wallet if the phrase was shared. Keep the new recovery phrase offline.' });
         }
       }, { maxDepth: 6, maxEntries: 150_000, maxMs: 60_000 });
       truncated ||= r.truncated;

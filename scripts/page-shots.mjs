@@ -4,7 +4,8 @@
 // Usage: node scripts/page-shots.mjs [only-substring] [--live URL]
 //   PLAYWRIGHT_CORE  path to a playwright-core install (none is added to this repo)
 //   KEMPT_SHELL      path to chrome-headless-shell
-// Writes page/shots/*.png (gitignored) and copies them to ~/Downloads/kempt-build-shots/.
+// Writes page/shots/*.png (gitignored), copies them to ~/Downloads/kempt-0.2-shots/ and adds a contact sheet there.
+// Every screen is shot on desktop and phone, dark and light (name, name-light, name-phone, name-phone-light).
 import { createServer } from 'node:http';
 import { readFile, mkdir, copyFile, readdir, rm } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
@@ -13,11 +14,11 @@ import { dirname, extname, join, normalize, sep } from 'node:path';
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 
-const HARD = setTimeout(() => { console.error('page-shots: hard timeout'); process.exit(2); }, 300_000);
+const HARD = setTimeout(() => { console.error('page-shots: hard timeout'); process.exit(2); }, 600_000);
 const here = dirname(fileURLToPath(import.meta.url));
 const pageDir = join(here, '..', 'page');
 const out = join(pageDir, 'shots');
-const copyTo = join(homedir(), 'Downloads', 'kempt-build-shots');
+const copyTo = join(homedir(), 'Downloads', 'kempt-0.2-shots');
 const args = process.argv.slice(2);
 const liveAt = args.indexOf('--live');
 const live = liveAt >= 0 ? args.splice(liveAt, 2)[1] : null;
@@ -54,29 +55,58 @@ const base = 'http://127.0.0.1:' + server.address().port + '/';
 const wait = ms => new Promise(r => setTimeout(r, ms));
 const DESK = { width: 1280, height: 800 }, PHONE = { width: 390, height: 844 }, FRAME = { width: 960, height: 720 };
 const full = true;
-const scenarios = [
-  ['01-home', DESK, '?mock=1#/home'],
-  ['02-home-alarm', DESK, '?mock=alarm#/home'],
-  ['03-safety-alarm', DESK, '?mock=alarm#/safety', async p => { await p.click('.k-fcard .k-exp summary'); await wait(150); }],
-  ['04-space', DESK, '?mock=1#/space', async p => { await p.click('.k-ghead'); await wait(150); }],
-  ['05-agents', DESK, '?mock=1#/agents'],
-  ['06-settings', DESK, '?mock=1#/agents', async p => { await p.click('.k-pagehead .k-btn'); await p.waitForSelector('.k-drawer .k-set'); await wait(250); }],
-  ['07-stats', DESK, '?mock=1#/stats', async p => { await p.hover('.k-col:nth-child(9)'); await wait(150); }],
-  ['08-coverage', DESK, '?mock=1#/coverage'],
-  ['09-first-run', DESK, '?mock=first#/home'],
-  ['10-home-light', DESK, '?mock=1#/home', null],
-  ['11-safety-light', DESK, '?mock=alarm#/safety', null],
-  ['12-reopen', DESK, '#ticket=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'],
-  ['13-iframe-home', FRAME, '?mock=alarm#/home'],
-  ['14-iframe-space', FRAME, '?mock=1#/space'],
-  ['20-phone-home', PHONE, '?mock=1#/home', null, full],
-  ['21-phone-home-alarm', PHONE, '?mock=alarm#/home', null, full],
-  ['22-phone-safety', PHONE, '?mock=alarm#/safety', null, full],
-  ['23-phone-space', PHONE, '?mock=1#/space', async p => { await p.click('.k-ghead'); await wait(150); }, full],
-  ['24-phone-agents', PHONE, '?mock=1#/agents', null, full],
-  ['25-phone-stats', PHONE, '?mock=1#/stats', null, full],
-  ['26-phone-settings', PHONE, '?mock=1#/home?settings=1', async p => { await p.waitForSelector('.k-drawer .k-set'); await wait(250); }],
+const click = sel => async p => { await p.click(sel); await wait(250); };
+const clickText = (text, sel = 'button') => async p => { await p.locator(sel, { hasText: text }).first().click(); await wait(300); };
+// Desktop shots show the viewport: bring a part of a long screen into view first.
+const scrollTo = sel => async p => { await p.locator(sel).first().evaluate(el => el.scrollIntoView({ block: 'start' })); await wait(250); };
+// [name, path, action, variants]  variants: 'all' = desktop+phone x dark+light, 'desk' = desktop dark+light only
+const screens = [
+  ['01-home', '?mock=1#/home'],
+  ['02-home-alarm', '?mock=alarm#/home'],
+  ['03-home-job-running', '?mock=1&step=900#/home', async p => { await clickText('safely')(p); await wait(1500); }],
+  ['04-home-job-result', '?mock=1&step=60#/home', async p => { await clickText('safely')(p); await p.waitForSelector('.k-job.k-done', { timeout: 15000 }); await wait(300); }],
+  ['05-safety', '?mock=alarm#/safety', async p => { await p.click('.k-pickall .k-check'); await wait(200); }],
+  ['06-space', '?mock=1#/space', async p => { await p.locator('.k-ghead', { hasText: 'Leftover programs' }).click(); await wait(200); }],
+  ['07-space-job-running', '?mock=1&step=900#/space', async p => { await clickText('safely')(p); await wait(1500); }],
+  ['08-stop-confirm', '?mock=1#/space', async p => { await p.locator('.k-ghead', { hasText: 'Leftover programs' }).click(); await wait(150); await clickText('Stop Watchman')(p); }],
+  ['09-agents', '?mock=1#/agents'],
+  ['10-agents-rule-preview', '?mock=1#/agents', clickText('Add Kempt rule')],
+  ['11-tasks', '?mock=1#/tasks'],
+  ['12-tasks-copy', '?mock=standalone#/safety', async p => { await clickText('Let my agent fix this')(p); await p.waitForSelector('.k-drawer .k-copybox'); await wait(250); }],
+  ['13-computers', '?mock=1#/computers'],
+  ['14-computers-standalone', '?mock=standalone#/computers'],
+  ['15-community', '?mock=1#/community'],
+  ['16-community-off', '?mock=standalone#/community'],
+  ['17-coverage', '?mock=1#/coverage'],
+  ['18-settings', '?mock=1#/home?settings=1', async p => { await p.waitForSelector('.k-drawer .k-set'); await wait(250); }],
+  ['19-stats', '?mock=1#/stats', null, 'desk'],
+  ['20-first-run', '?mock=first#/home', null, 'desk'],
+  ['21-phone-more', '?mock=1#/home', async p => { await p.click('.k-more-tab'); await p.waitForSelector('.k-drawer .k-morelist'); await wait(250); }, 'phone'],
+  ['22-reopen', '#ticket=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA', null, 'one'],
+  ['23-iframe-home', '?mock=alarm#/home', null, 'frame'],
+  ['24-iframe-space', '?mock=1#/space', null, 'frame'],
+  ['25-resources-memory', '?mock=1#/resources'],
+  ['26-resources-disk', '?mock=1#/resources?tab=disk'],
+  ['27-program-chrome', '?mock=1#/resources/bundle%3Ademo-chrome?tab=memory'],
+  ['28-program-firefox', '?mock=1#/resources/bundle%3Ademo-firefox?tab=memory'],
+  ['29-program-xcode-disk', '?mock=1#/resources/bundle%3Ademo-xcode?tab=disk'],
+  ['30-home-drives-biggest', '?mock=1#/home', scrollTo('.k-grid3'), 'desk'],
+  ['31-settings-drives', '?mock=1#/home?settings=1', async p => { await p.waitForSelector('.k-drawer .k-dsets'); await scrollTo('.k-dsets')(p); }],
+  ['32-agents-made-prompts', '?mock=1#/agents', scrollTo('.k-made'), 'desk'],
+  ['33-space-unplugged', '?mock=1#/space', scrollTo('.k-qitem.k-away'), 'desk'],
+  ['34-iframe-resources', '?mock=1#/resources', null, 'frame'],
+  ['35-space-drives', '?mock=1#/space'],
 ];
+const scenarios = [];
+for (const [name, path, act, v = 'all'] of screens) {
+  // dialogs and drawers are fixed overlays: shoot the viewport, not the whole scroll area
+  const overlay = /confirm|preview|copy|settings|more/.test(name);
+  if (v === 'frame') { scenarios.push([name, FRAME, path, act, false, 'dark']); continue; }
+  if (v === 'one') { scenarios.push([name, DESK, path, act, false, 'dark']); continue; }
+  if (v !== 'phone') { scenarios.push([name, DESK, path, act, false, 'dark'], [name + '-light', DESK, path, act, false, 'light']); }
+  if (v === 'all' || v === 'phone') { scenarios.push([name + '-phone', PHONE, path, act, !overlay, 'dark'], [name + '-phone-light', PHONE, path, act, !overlay, 'light']); }
+}
+
 
 if (!live) await rm(out, { recursive: true, force: true });
 await mkdir(out, { recursive: true });
@@ -93,10 +123,10 @@ try {
     await p.goto(live, { waitUntil: 'load' });
     await wait(2500);
     const hashOk = await p.evaluate(() => !/ticket=/.test(location.hash));
-    for (const view of ['home', 'space', 'safety', 'agents', 'stats', 'coverage']) {
+    for (const view of ['home', 'space', 'safety', 'resources', 'resources?tab=disk', 'tasks', 'agents', 'community', 'computers', 'stats', 'coverage']) {
       await p.evaluate(v => { location.hash = '#/' + v; }, view);
       await wait(900);
-      await p.screenshot({ path: join(out, '30-live-' + view + '.png') });
+      await p.screenshot({ path: join(out, '30-live-' + view.replace(/[?=]/g, '-') + '.png'), fullPage: true });
     }
     await p.evaluate(() => { location.hash = '#/home?settings=1'; });
     await wait(900);
@@ -106,8 +136,8 @@ try {
     await ctx.close();
   }
   const list = live ? [] : scenarios.filter(s => s[0].includes(only));
-  for (const [name, vp, path, act, tall] of list) {
-    const ctx = await browser.newContext({ viewport: vp, deviceScaleFactor: 2, reducedMotion: 'reduce', colorScheme: /light/.test(name) ? 'light' : 'dark' });
+  for (const [name, vp, path, act, tall, scheme] of list) {
+    const ctx = await browser.newContext({ viewport: vp, deviceScaleFactor: 2, reducedMotion: 'reduce', colorScheme: scheme });
     const p = await ctx.newPage();
     const errs = [];
     p.on('console', m => { if (m.type() === 'error' || m.type() === 'warning') errs.push(m.text()); });
@@ -144,5 +174,30 @@ try {
 }
 await mkdir(copyTo, { recursive: true });
 for (const f of await readdir(out)) if (f.endsWith('.png')) await copyFile(join(out, f), join(copyTo, f));
+if (!live && !only) {
+  // Contact sheet: every shot as a labelled thumbnail on one page.
+  const names = (await readdir(out)).filter(f => f.endsWith('.png') && f !== 'contact-sheet.png').sort();
+  const srv = createServer(async (req, res) => {
+    const path = decodeURIComponent(new URL(req.url, 'http://x').pathname);
+    if (path === '/') {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      return res.end('<!doctype html><meta charset="utf-8"><style>body{margin:0;padding:24px;background:#0b0b0c;color:#e5e7eb;font:13px system-ui}' +
+        'h1{font-size:20px;margin:0 0 16px}.g{display:grid;grid-template-columns:repeat(8,220px);gap:14px}figure{margin:0}' +
+        'img{width:220px;height:200px;object-fit:cover;object-position:top;border:1px solid #2a2a2e;border-radius:6px;background:#18181b}' +
+        'figcaption{font-size:11px;color:#888a8c;margin-top:4px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}</style>' +
+        '<h1>Kempt 0.2 dashboard: ' + names.length + ' shots (mock data)</h1><div class="g">' +
+        names.map(n => '<figure><img src="/' + n + '"><figcaption>' + n.replace('.png', '') + '</figcaption></figure>').join('') + '</div>');
+    }
+    try { const d = await readFile(join(out, path.slice(1))); res.writeHead(200, { 'content-type': 'image/png' }); res.end(d); } catch { res.writeHead(404); res.end(); }
+  });
+  await new Promise(r => srv.listen(0, '127.0.0.1', r));
+  const b2 = await chromium.launch({ executablePath: SHELL, headless: true, args: ['--mute-audio'] });
+  try {
+    const pg = await (await b2.newContext({ viewport: { width: 1920, height: 1000 } })).newPage();
+    await pg.goto('http://127.0.0.1:' + srv.address().port + '/', { waitUntil: 'networkidle' });
+    await pg.screenshot({ path: join(copyTo, 'contact-sheet.png'), fullPage: true });
+  } finally { await b2.close(); srv.close(); }
+  console.log('contact sheet: ' + join(copyTo, 'contact-sheet.png'));
+}
 console.log('shots: ' + out + ' (copied to ' + copyTo + ')' + (problems ? ' · ' + problems + ' with problems' : ''));
 clearTimeout(HARD);

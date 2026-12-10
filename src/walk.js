@@ -55,7 +55,7 @@ export async function walk(root, visit, { maxDepth = DEFAULTS.maxDepth, maxEntri
 }
 
 /** Allocated size of a file or tree (blocks * 512 where available, else size). Bounded like walk(). */
-export async function du(path, { maxEntries = 500_000, maxMs = 30_000, signal, strict = false } = {}) {
+export async function du(path, { maxEntries = 500_000, maxMs = 30_000, signal, strict = false, excluded, skip } = {}) {
   let bytes = 0, reclaimable = 0, files = 0, newest = 0;
   let st;
   try { st = await lstat(path, { bigint: true }); } catch { return { bytes: 0, files: 0, newest: 0, missing: true }; }
@@ -78,6 +78,8 @@ export async function du(path, { maxEntries = 500_000, maxMs = 30_000, signal, s
   if (!st.isDirectory()) return { bytes, reclaimable, files: 1, newest };
   let unsafe = false;
   const r = await walk(path, async ({ path: p, dirent }) => {
+    if (excluded?.(p)) { unsafe = true; return 'stop'; }
+    if (skip?.(p)) return 'skip';
     if (strict && !dirent.isFile() && !dirent.isDirectory()) { unsafe = true; return 'stop'; }
     if (dirent.isFile() || dirent.isDirectory()) {
       try {
@@ -91,11 +93,11 @@ export async function du(path, { maxEntries = 500_000, maxMs = 30_000, signal, s
     }
   }, { maxDepth: 64, maxEntries, maxMs, signal, strict });
   for (const link of links.values()) if (link.seen === link.count) reclaimable += link.allocated;
-  return { bytes, reclaimable, files, newest, truncated: r.truncated || unsafe };
+  return { bytes, reclaimable, files, newest, entries: r.entries, truncated: r.truncated || unsafe, reason: unsafe ? 'access' : r.reason };
 }
 
-/** Read at most `max` bytes of a regular file as text; null when missing, not a file or unreadable. */
-export async function readText(path, max = 1 << 20) {
+/** Read at most `max` bytes of a regular file; null when missing, not a file or unreadable. */
+export async function readBytes(path, max = 1 << 20) {
   let fh;
   try {
     const st = await lstat(path);
@@ -111,8 +113,12 @@ export async function readText(path, max = 1 << 20) {
       if (!bytesRead) break;
       offset += bytesRead;
     }
-    return buf.subarray(0, offset).toString('utf8');
+    return buf.subarray(0, offset);
   } catch { return null; } finally { await fh?.close(); }
+}
+
+export async function readText(path, max) {
+  return (await readBytes(path, max))?.toString('utf8') ?? null;
 }
 
 export async function readJson(path, max = 4 << 20) {

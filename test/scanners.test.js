@@ -62,7 +62,7 @@ test('agents scanner: user + project configs on all three systems', async () => 
   }
 });
 
-test('extensions: fake wallet = alarm, dev copy = info, official = nothing', async () => {
+test('extensions: wallet lookalike = warning, dev copy = info, official = nothing', async () => {
   assert.deepEqual(walletLookalike('MetaMask', 'nkbihfbeogaeaoehlefnkodbefgpgknn'), { wallet: 'MetaMask', official: true });
   assert.deepEqual(walletLookalike('MetaMask Wallet', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'), { wallet: 'MetaMask', official: false });
   assert.equal(walletLookalike('Backpack TF2 helper', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'), null);
@@ -81,7 +81,8 @@ test('extensions: fake wallet = alarm, dev copy = info, official = nothing', asy
       const r = await runScanner(extensions, ctx);
       assert.ok(r.ok, r.error);
       const w = r.findings.filter(f => f.kind === 'wallet-extension').map(f => f.level).sort();
-      assert.deepEqual(w, ['alarm', 'info'], os);
+      assert.deepEqual(w, ['info', 'warn'], os);
+      assert.match(r.findings.find(f => f.level === 'warn').detail, new RegExp(fakeId + ' · version 1\\.0', 'u'));
     } finally { home.done(); }
   }
 });
@@ -126,7 +127,7 @@ test('secrets: default reads credential files only; opt-in finds keys in histori
     const gh = r.findings.filter(f => f.title.startsWith('GitHub key'));
     assert.equal(gh.length, 1, 'one key = one finding');
     assert.equal(gh[0].expert.places.length, 3);
-    assert.ok(r.findings.some(f => f.kind === 'wallet' && f.title === 'Claude Code touched a wallet file'));
+    assert.ok(r.findings.some(f => f.kind === 'wallet' && f.title === 'Claude Code chat mentions .electrum/wallets'));
     assert.ok(!JSON.stringify(r).includes(key));
     assert.ok(!JSON.stringify(ctx.memo.all()).includes(key));
     // incremental: second run reads nothing new but keeps the finding
@@ -148,7 +149,7 @@ test('wallets: unencrypted key files and recovery phrases (opt-in)', async () =>
     assert.equal(r.findings.filter(f => f.kind === 'seed-phrase').length, 0);
     r = await runScanner(wallets, ctxFor(home, 'linux', { seedScan: true }));
     const s = r.findings.filter(f => f.kind === 'seed-phrase');
-    assert.equal(s.length, 1); assert.equal(s[0].level, 'alarm');
+    assert.equal(s.length, 1); assert.equal(s[0].level, 'warn');
     assert.ok(!JSON.stringify(r).includes('abandon abandon'));
   } finally { home.done(); }
 });

@@ -1,9 +1,10 @@
+import { dateLabel, pathLabel } from '../finding-text.js';
 import { findingId } from '../findings.js';
 import { lstat } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { setImmediate as tick } from 'node:timers/promises';
 import { inventoryPaths, pathRules } from './package-inventory/paths.js';
-import { packageFindings, RECENT_PROJECT_MS } from './package-inventory/findings.js';
+import { packageFindings } from './package-inventory/findings.js';
 import {
   lockParser, parseCargoInstalls, parseNpmLock, parseNpmManifest, parsePnpmLock, parsePythonMetadata,
 } from './package-inventory/parsers.js';
@@ -133,7 +134,7 @@ export async function scanPackages(ctx, {
     else projects.set(key, { at });
   }
 
-  function observe(item, source, scope, path) {
+  function observe(item, source, scope, path, stats) {
     const scopeKey = rules.key(scope);
     const key = JSON.stringify([scopeKey, item.ecosystem, item.name]);
     if (!packages.has(key)) {
@@ -151,10 +152,12 @@ export async function scanPackages(ctx, {
         inventory.byEvidence[item.evidence]++;
         found.evidence = item.evidence;
         found.preferredPath = path;
+        found.modifiedAt = stats.mtimeMs;
+        found.size = stats.size;
       }
     } else {
       group.observations.set(id, {
-        source, version: item.version, evidence: item.evidence, paths: new Set([path]), preferredPath: path,
+        source, version: item.version, evidence: item.evidence, paths: new Set([path]), preferredPath: path, modifiedAt: stats.mtimeMs, size: stats.size,
       });
       inventory.packages++;
       inventory.bySource[source]++;
@@ -186,7 +189,7 @@ export async function scanPackages(ctx, {
     counts.read++;
     for (const [index, item] of items.entries()) {
       if ((index % 512 === 0 || inventory.packages >= maxObservations) && stop()) break;
-      observe(installed ? { ...item, evidence: 'installed' } : item, source, scope, path);
+      observe(installed ? { ...item, evidence: 'installed' } : item, source, scope, path, file);
     }
   }
 
@@ -327,6 +330,16 @@ export async function scanPackages(ctx, {
   }
   for (const root of paths.python) { if (stop()) break; await pythonEnvironments(root); }
   inventory.projects = projects.size;
+  inventory.entries = [];
+  catalog: for (const group of packages.values()) {
+    for (const item of group.observations.values()) {
+      if (inventory.entries.length >= 5000) break catalog;
+      inventory.entries.push({ ecosystem: group.ecosystem, name: group.name, version: item.version, scope: group.scope,
+        path: item.preferredPath, source: item.source, evidence: item.evidence, modifiedAt: item.modifiedAt });
+    }
+  }
+  inventory.entriesTruncated = inventory.entries.length < inventory.packages;
+  if (inventory.entriesTruncated) coverage.push(coverageRow('packages', 'Inventory', 'skipped', 'The package list shows the first 5,000 entries.'));
 
   const cached = new Map();
   const lookup = (ecosystem, name, version) => {
@@ -342,9 +355,9 @@ export async function scanPackages(ctx, {
       if (stopMatching()) break;
       const project = projects.get(group.scopeKey);
       const touched = project?.at ?? 0;
-      for (const f of packageFindings(group, touched, now, lookup, stopMatching, ctx.platform.os)) raw.push({ f, touched, project: !!project });
+      for (const f of packageFindings(group, now, lookup, stopMatching, ctx.platform)) raw.push({ f, touched, project: !!project });
     }
-    findings.push(...summarise(raw, now));
+    findings.push(...summarise(raw, now, ctx.platform.home));
   }
   if (truncated) coverage.push(coverageRow('packages', 'projects', 'skipped', truncated));
   else coverage.push(coverageRow('packages', 'projects', projects.size ? 'ok' : 'not-found',
@@ -362,10 +375,10 @@ export async function scanPackages(ctx, {
   return { findings, inventory, coverage };
 }
 
+const RECENT_PROJECT_MS = 90 * 24 * 3600_000;
 const ACTIVE_MS = 30 * 24 * 3600_000;
 const SEVERITY = ['critical', 'high', 'medium', 'low', 'unknown'];
 const worst = list => list.map(a => SEVERITY.indexOf(a.severity)).filter(i => i >= 0).sort((a, b) => a - b)[0] ?? 4;
-const projectName = scope => String(scope).split(/[\\/]/u).filter(Boolean).at(-1) ?? String(scope);
 
 /**
  * Keep the list calm on a developer machine with hundreds of projects. Malicious packages and local indicators stay
@@ -373,7 +386,7 @@ const projectName = scope => String(scope).split(/[\\/]/u).filter(Boolean).at(-1
  * tools count as active) when a high or critical issue is involved; every other advisory goes into two summary
  * notes (active projects, old projects) whose expert view lists the packages.
  */
-export function summarise(raw, now) {
+export function summarise(raw, now, home) {
   const out = [], perPackage = new Map(), minorActive = new Map(), old = new Map();
   for (const { f, touched, project } of raw) {
     if (f.kind !== 'advisory') { out.push(f); continue; }
@@ -381,23 +394,31 @@ export function summarise(raw, now) {
     const key = f.expert.ecosystem + '\0' + f.expert.name;
     const sev = worst(f.expert.advisories ?? []);
     const target = active ? (sev <= 1 ? perPackage : minorActive) : old;
-    const e = target.get(key) ?? { ecosystem: f.expert.ecosystem, name: f.expert.name, places: [], advisories: new Map(), paths: new Set(), fixes: [], sev: 4 };
+    const e = target.get(key) ?? { ecosystem: f.expert.ecosystem, name: f.expert.name, places: [], advisories: new Map(), paths: new Set(), fixes: [], affected: [], sev: 4 };
     e.places.push(f.expert.scope);
+    if (e.affected.length < 50) e.affected.push({ scope: f.expert.scope, versions: f.expert.versions,
+      modifiedAt: f.expert.modifiedAt, paths: f.paths, evidence: f.expert.advisories.flatMap(a => a.evidence ?? []) });
     for (const a of f.expert.advisories ?? []) e.advisories.set(a.id, a);
     for (const p of f.paths) if (e.paths.size < 50) e.paths.add(p);
     if (f.fix && e.fixes.length < 20) e.fixes.push({ place: f.expert.scope, fix: f.fix });
     e.sev = Math.min(e.sev, sev);
     target.set(key, e);
   }
+  const examples = e => e.affected.slice(0, 3).map(affected => {
+    const versions = affected.versions.map(v => e.name + '@' + v).join(', ');
+    const when = dateLabel(affected.modifiedAt, now);
+    return versions + ' in ' + pathLabel(affected.scope, home) + (when ? ' (record changed ' + when + ')' : '');
+  }).join(' · ');
   for (const e of perPackage.values()) {
-    const names = [...new Set(e.places.map(projectName))];
     const advisories = [...e.advisories.values()];
+    const first = e.name + '@' + e.affected[0].versions[0];
     out.push({
       id: findingId('packages', 'advisory', JSON.stringify(['pkg', e.ecosystem, e.name])), kind: 'advisory', level: 'warn',
-      title: `Security problem in ${e.name}`.slice(0, 80),
-      detail: `${advisories.length === 1 ? 'A published report' : advisories.length + ' published reports'} (${SEVERITY[e.sev]}) affect the version used in ${names.length === 1 ? names[0] : names.length + ' active places: ' + names.slice(0, 3).join(', ') + (names.length > 3 ? '…' : '')}.`,
+      title: `Security problem in ${first}`.slice(0, 80),
+      detail: examples(e) + (e.places.length > 3 ? ' and ' + (e.places.length - 3) + ' more places' : '') +
+        '. ' + (advisories.length === 1 ? 'A published report describes the issue.' : advisories.length + ' published reports describe the issues.'),
       paths: [...e.paths],
-      expert: { ecosystem: e.ecosystem, name: e.name, places: e.places.slice(0, 100), fixes: e.fixes, advisories: advisories.slice(0, 50).map(a => ({ id: a.id, severity: a.severity, summary: a.summary, fixed: a.fixed, versions: a.versions, url: a.url })) },
+      expert: { ecosystem: e.ecosystem, name: e.name, places: e.places.slice(0, 100), affected: e.affected, fixes: e.fixes, advisories: advisories.slice(0, 50).map(a => ({ id: a.id, severity: a.severity, summary: a.summary, fixed: a.fixed, versions: a.versions, url: a.url })) },
       fix: e.fixes[0] ? e.fixes[0].fix + (e.fixes.length > 1 ? ` (and the same in ${e.fixes.length - 1} more place${e.fixes.length > 2 ? 's' : ''}; see expert details)` : '') : 'Update it to a fixed version.',
     });
   }
@@ -405,8 +426,10 @@ export function summarise(raw, now) {
     if (!map.size) return;
     const list = [...map.values()].sort((a, b) => a.sev - b.sev || b.places.length - a.places.length);
     const places = new Set(list.flatMap(e => e.places));
-    out.push({ id: findingId('packages', 'advisory', kindKey), kind: 'advisory', level: 'info', title: title(list.length, places.size), detail,
-      expert: { packages: list.slice(0, 300).map(e => ({ ecosystem: e.ecosystem, name: e.name, worst: SEVERITY[e.sev], reports: e.advisories.size, places: e.places.length })), total: list.length, places: places.size } });
+    out.push({ id: findingId('packages', 'advisory', kindKey), kind: 'advisory', level: 'info', title: title(list.length, places.size),
+      detail: list.slice(0, 2).map(examples).join(' · ') + '. ' + detail,
+      paths: [...new Set(list.flatMap(e => [...e.paths]))].slice(0, 50),
+      expert: { packages: list.slice(0, 300).map(e => ({ ecosystem: e.ecosystem, name: e.name, worst: SEVERITY[e.sev], reports: e.advisories.size, places: e.places.length, affected: e.affected, fixes: e.fixes })), total: list.length, places: places.size } });
   };
   summary(minorActive, 'summary-active-minor', (n, p) => `${n} package${n > 1 ? 's' : ''} in active projects with minor published issues`,
     'Medium or low severity only. Worth updating when you next work on these projects.');

@@ -35,13 +35,15 @@ test('macOS checks only candidate working folders and protects Kempt and AgentHu
       if (name === 'ps') return response(rows);
       assert.equal(name, 'lsof');
       cwdChecks.push(args[4]);
-      return response('p41\nn' + missing + '\n');
+      return response('p' + args[4] + '\nn' + (args[4] === '41' ? missing : '/fixture/watch') + '\n');
     } };
   const output = await processes.run(ctx);
-  assert.deepEqual(cwdChecks, ['41']);
+  assert.deepEqual(cwdChecks, ['41', '42']);
+  assert.equal(output.findings[1].expert.workdir, '/fixture/watch');
   assert.deepEqual(output.findings.map(f => [f.expert.pid, f.level]), [[41, 'warn'], [42, 'info']]);
-  assert.match(output.findings[0].expert.command, /node vite \[redacted\]/u);
-  assert.doesNotMatch(JSON.stringify(output), /fixture-value|another-value|plain-fixture|9000/u);
+  assert.match(output.findings[0].expert.command, /node node_modules\/\.bin\/vite --token \[hidden\]/u);
+  assert.doesNotMatch(JSON.stringify(output), /fixture-value|another-value|plain-fixture/u);
+  assert.match(output.findings[0].expert.command, /--port=9000/u);
   await assert.rejects(stopProcess(ctx, { ...output.findings[0].expert, pid: 20 }, () => assert.fail('protected PID')), { code: 'conflict' });
 });
 
@@ -108,8 +110,8 @@ test('the owner tool alone can stop a spawned fixture child', {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'kempt-process-owner-')));
   const app = await startApp({ dataDir: join(root, 'data'), scanners: ['processes'], noSchedule: true });
   const script = join(root, 'vite.js');
-  await writeFile(script, 'setInterval(() => {}, 250);\n');
-  const child = spawn(process.execPath, [script], { stdio: 'ignore' });
+  await writeFile(script, 'process.send("ready");\nsetInterval(() => {}, 60_000);\n');
+  const child = spawn(process.execPath, [script], { stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
   const exited = once(child, 'exit');
   t.after(async () => {
     if (child.exitCode === null && child.signalCode === null) child.kill('SIGTERM');
@@ -117,7 +119,7 @@ test('the owner tool alone can stop a spawned fixture child', {
     await app.close();
     await rm(root, { recursive: true, force: true });
   });
-  await once(child, 'spawn');
+  await once(child, 'message');
   const ctx = { platform: platformInfo(), readText, run: async (cmd, args, opts) => {
     const checked = await run(cmd, args, opts);
     if (cmd === 'ps') checked.stdout = checked.stdout.replace(new RegExp('^(\\s*' + child.pid + '\\s+)\\d+', 'mu'), '$1' + '1');
@@ -125,12 +127,43 @@ test('the owner tool alone can stop a spawned fixture child', {
   } };
   const found = (await processes.run(ctx)).findings.find(f => f.expert.pid === child.pid);
   assert.ok(found);
-  app.store.replace('processes', [{ ...found, scanner: 'processes' }]);
+  await assert.rejects(stopProcess({ ...ctx, run }, found.expert, () => assert.fail('parent is still running')), { code: 'conflict' });
+  const idleSince = Date.now() - 2 * 24 * 60 * minute;
+  app.store.replace('processes', [{ ...found, scanner: 'processes', expert: { ...found.expert, orphan: false, idleSince } }]);
   assert.equal(toolsFor({ kind: 'agent' }).some(tool => tool.name === 'stop_process'), false);
   await assert.rejects(callTool(app, { kind: 'agent' }, 'stop_process', { id: found.id }), { code: 'forbidden' });
   assert.equal(child.signalCode, null);
-  const stopped = await callTool(app, { kind: 'owner' }, 'stop_process', { id: found.id });
-  assert.deepEqual(stopped, { pid: child.pid, stopped: true });
+  const stopped = await callTool(app, { kind: 'owner' }, 'fix', { id: found.id });
+  assert.deepEqual(stopped, { ok: true, what: 'Stop requested for vite.' });
   assert.deepEqual(await exited, [null, 'SIGTERM']);
   assert.equal(app.store.get(found.id), null);
+});
+
+// Simulated macOS paths (a POSIX state-file path in a ps line) cannot be read on a Windows host; real macOS runs it.
+test('Watchman names the executable, start, memory, and roots from an explicit state file',
+  { skip: process.platform === 'win32' && 'simulated macOS paths need a POSIX host' }, async t => {
+  const home = await realpath(await mkdtemp(join(tmpdir(), 'kempt-watchman-state-')));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const { mkdir } = await import('node:fs/promises');
+  const folder = join(home, 'watchman-state');
+  const statefile = join(folder, 'state');
+  await mkdir(folder);
+  await writeFile(statefile, JSON.stringify({ watched: Array.from({ length: 15 }, (_, i) => ({ path: '/fixture/folder-' + i })) }));
+  const { readJson } = await import('../src/walk.js');
+  const now = new Date(2026, 11, 10, 4).getTime();
+  t.mock.method(Date, 'now', () => now);
+  const uid = process.getuid?.() ?? 501;
+  const rows = [
+    proc(1, 0, '/sbin/launchd'),
+    `27691 1 ${uid} 22-12:00:00 0:00.01 605469 Tue Nov 17 16:00:00 2026 /opt/homebrew/bin/watchman --statefile="${statefile}" --token="fixture-private words" --port=9000`,
+  ].join('\n');
+  const output = await processes.run({ platform: { os: 'darwin', home }, selfPid: 999, parentPid: 1, uid, hubPids: [],
+    readJson, run: async name => { assert.equal(name, 'ps'); return response(rows); } });
+  const [finding] = output.findings;
+  assert.equal(finding.title, 'Watchman is still running without the tool that started it');
+  assert.match(finding.detail, /^Started Nov 17 \(22 days ago\) · uses 620 MB · watches 15 folders/u);
+  assert.equal(finding.expert.watchedFolders.length, 15);
+  assert.equal(finding.expert.program, '/opt/homebrew/bin/watchman');
+  assert.match(finding.expert.command, /--token=\[hidden\] --port=9000/u);
+  assert.doesNotMatch(JSON.stringify(output), /fixture-private words/u);
 });

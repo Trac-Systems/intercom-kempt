@@ -1,148 +1,52 @@
 import { totalmem, freemem } from 'node:os';
-import { stat, statfs } from 'node:fs/promises';
 import { posix, win32 } from 'node:path';
+import { bytesLabel, dateLabel, pathLabel } from '../finding-text.js';
+import { findSecrets } from '../secretlike.js';
 import { findingId, short } from '../findings.js';
+import { decodeJson, driveHealthReport, platformQuery, readVolumes, scanSetting } from '../volumes.js';
 
 const minute = 60_000;
 const hour = 60 * minute;
 const sampleInterval = 5 * minute;
 const corrections = new WeakMap();
 const GiB = 2 ** 30;
-const linuxFilesystems = new Set(['ext2', 'ext3', 'ext4', 'xfs', 'btrfs', 'zfs', 'f2fs', 'ntfs', 'ntfs3', 'exfat', 'vfat', 'jfs', 'reiserfs', 'bcachefs', 'nilfs2']);
-const macLocal = new Set(['apfs', 'hfs', 'msdos', 'exfat', 'ntfs', 'ufs']);
-const decodeMount = value => value.replace(/\\([0-7]{3})/gu, (_, octal) => String.fromCharCode(parseInt(octal, 8)));
-
-export function linuxMounts(text = '', home) {
-  const mounts = [];
-  let homeMount;
-  for (const line of (text ?? '').split('\n')) {
-    const [left, right] = line.split(' - ');
-    if (!right) continue;
-    const [, , device, , escaped, options] = left.split(' ');
-    const [type, source] = right.split(' ');
-    if (!escaped || !options) continue;
-    const mount = decodeMount(escaped);
-    const candidate = { mount, device: type + ':' + (type === 'btrfs' || type === 'zfs' ? source : device) };
-    if ((mount === '/' || home === mount || home?.startsWith(mount + '/')) && (!homeMount || mount.length >= homeMount.mount.length)) homeMount = candidate;
-    if (linuxFilesystems.has(type) && !options.split(',').includes('ro') &&
-        !/^\/(?:boot|efi)(?:\/|$)/u.test(mount)) mounts.push(candidate); // boot partitions are managed by the system
-  }
-  if (home && (!homeMount || !mounts.some(m => m.device === homeMount.device))) {
-    mounts.push({ mount: home, device: homeMount?.device });
-  }
-  return mounts;
-}
-
-export function macMounts(text = '') {
-  const mounts = [{ mount: '/' }];
-  for (const line of text.split('\n')) {
-    const row = /^(.+?) on (.+) \(([^,()]+)(?:, (.*))?\)$/u.exec(line);
-    if (!row) continue;
-    const [, source, raw, type, rawFlags = ''] = row;
-    const mount = decodeMount(raw);
-    const flags = rawFlags.split(', ');
-    if (mount === '/') {
-      Object.assign(mounts[0], { device: source, type });
-    } else if (mount === '/System/Volumes/Data' ||
-      (posix.dirname(mount) === '/Volumes' && !posix.basename(mount).toLowerCase().startsWith('.timemachine') &&
-       macLocal.has(type) && !flags.some(flag => flag === 'read-only' || flag === 'automounted'))) {
-      mounts.push({ mount, device: source, type });
-    }
-  }
-  if (!mounts.some(m => m.mount === '/System/Volumes/Data')) mounts.push({ mount: '/System/Volumes/Data' });
-  return mounts;
-}
 
 const rowsOf = result => {
-  if (result?.code !== 0 || !result.stdout.trim()) return null;
-  try {
-    const parsed = JSON.parse(result.stdout.replace(/^\uFEFF/u, ''));
-    return Array.isArray(parsed) ? parsed : [parsed];
-  } catch { return null; }
+  const value = decodeJson(result);
+  return value == null ? null : Array.isArray(value) ? value : [value];
 };
 
-async function query(ctx, command, args, timeout = 250) {
-  try {
-    const result = await ctx.run(command, args, { timeout });
-    if (result.code === 0) return result;
-  } catch { /* optional platform query */ }
-  return null;
+async function query(ctx, command, args, timeout) {
+  const result = await platformQuery(ctx, command, args, timeout);
+  return result?.code === 0 ? result : null;
+}
+
+export async function memoryUsers(ctx) {
+  const windows = ctx.platform.os === 'win32';
+  const report = windows ? await query(ctx, 'powershell', ['memory_users'], 3000)
+    : await query(ctx, 'ps', ['-axo', 'rss=,comm='], 1500);
+  if (typeof report?.stdout !== 'string') return null;
+  const rows = windows ? rowsOf(report)?.map(row => [row?.Name, Number(row?.WorkingSet64)])
+    : report.stdout.split('\n').flatMap(line => {
+      const row = /^\s*(\d+)\s+(.+)$/u.exec(line);
+      return row ? [[posix.basename(row[2].trim()), Number(row[1]) * 1024]] : [];
+    });
+  if (!rows) return null;
+  const programs = new Map();
+  for (const [name, bytes] of rows) {
+    if (typeof name !== 'string' || !name || findSecrets(name, { max: 1 }).length || !Number.isSafeInteger(bytes) || bytes <= 0) continue;
+    const label = name.replace(/[\x00-\x1f\x7f]/gu, '').slice(0, 100);
+    const group = programs.get(label) ?? { name: label, bytes: 0, processes: 0 };
+    group.bytes += bytes;
+    group.processes++;
+    programs.set(label, group);
+  }
+  return [...programs.values()].sort((a, b) => b.bytes - a.bytes || a.name.localeCompare(b.name)).slice(0, 10);
 }
 
 function cacheFor(ctx) {
-  // The app reuses its platform object across checks.
   if (!corrections.has(ctx.platform)) corrections.set(ctx.platform, {});
   return corrections.get(ctx.platform);
-}
-
-async function volumeCandidates(ctx, at) {
-  const { platform } = ctx;
-  if (platform.os === 'linux') {
-    const data = await ctx.readText('/proc/self/mountinfo', 1 << 20);
-    return { mounts: linuxMounts(data, platform.home), complete: data !== null };
-  }
-  if (platform.os === 'darwin') {
-    const result = await query(ctx, 'mount', []);
-    return { mounts: macMounts(result?.stdout), complete: !!result };
-  }
-  const cache = cacheFor(ctx);
-  if (!cache.drives || at - cache.drives.at >= 10 * minute) {
-    const result = await query(ctx, 'powershell', ['volumes'], 2500);
-    const rows = rowsOf(result);
-    cache.drives = { at, rows: rows ?? cache.drives?.rows };
-  }
-  const rows = cache.drives.rows;
-  const mounts = rows ? rows.filter(row => /^[C-Z]:$/iu.test(row?.DeviceID ?? '')).map(row => ({
-    mount: row.DeviceID.toUpperCase() + '\\', label: row.VolumeName, fallback: row,
-  })) : Array.from({ length: 24 }, (_, i) => ({ mount: String.fromCharCode(67 + i) + ':\\' }));
-  return { mounts, complete: !!rows };
-}
-
-async function measureVolumes(ctx, at) {
-  const { mounts, complete } = await volumeCandidates(ctx, at);
-  const fs = ctx.fs ?? { stat, statfs };
-  const path = ctx.platform.os === 'win32' ? win32 : posix;
-  const volumes = [];
-  const devices = new Set();
-  let missed = 0;
-  // Limit concurrent filesystem calls even when many drives are present.
-  for (let offset = 0; offset < mounts.length; offset += 3) {
-    const measurements = await Promise.all(mounts.slice(offset, offset + 3).map(async candidate => {
-      if (ctx.signal?.aborted) return null;
-      const { mount, label, fallback } = candidate;
-      let total, free, identity = candidate.device ?? (ctx.platform.os === 'win32' ? mount : null), sharedApfs;
-      try {
-        const f = await fs.statfs(mount);
-        total = Number(f.blocks) * Number(f.bsize);
-        free = Number(f.bavail) * Number(f.bsize);
-        if (!identity) {
-          const info = await fs.stat(mount);
-          identity ??= String(info.dev);
-        }
-        // The sealed system snapshot and Data are distinct APFS volumes with
-        // different device numbers, but report a shared pool of free blocks.
-        if (candidate.type === 'apfs' && (mount === '/' || mount === '/System/Volumes/Data')) {
-          sharedApfs = /^\/dev\/(disk\d+)s\d+/u.exec(candidate.device)?.[1];
-        }
-      } catch {
-        if (!fallback) return null;
-        total = Number(fallback.Size);
-        free = Number(fallback.FreeSpace);
-      }
-      if (!Number.isFinite(total) || total <= 0 || !Number.isFinite(free)) return null;
-      free = Math.min(total, Math.max(0, free));
-      return { mount, label: typeof label === 'string' && label.trim() ? label : path.basename(mount) || mount,
-        total, free, used: total - free, identity, sharedApfs };
-    }));
-    for (const volume of measurements) {
-      if (!volume) { missed++; continue; }
-      if (volume.identity && devices.has(volume.identity)) continue;
-      if (volume.mount === '/System/Volumes/Data' && volume.sharedApfs && volume.sharedApfs === volumes.find(v => v.mount === '/')?.sharedApfs) continue;
-      if (volume.identity) devices.add(volume.identity);
-      volumes.push(volume);
-    }
-  }
-  return { volumes, complete, missed };
 }
 
 const bytesFrom = text => Object.fromEntries([...String(text ?? '').matchAll(/^([A-Za-z_()]+):\s+(\d+)\s+kB$/gmu)].map(m => [m[1], Number(m[2]) * 1024]));
@@ -302,39 +206,108 @@ function memoryFinding(ctx, memory, at) {
     sustained(points.filter(p => p.t > (cache.lightSwapAt ?? -Infinity)), p => p.heavy);
   const finding = alarm || warn ? { id: findingId('vitals', 'memory', 'memory'), kind: 'memory', level: alarm ? 'alarm' : 'warn',
     title: alarm ? 'Memory is under heavy pressure' : 'Memory is under pressure',
-    detail: alarm ? 'Memory pressure has stayed high for over 10 minutes.' : 'Memory has been tight or the computer has used the drive to make room for over 10 minutes.',
+    detail: [
+      'This computer has been short on memory for over 10 minutes',
+      Number.isFinite(values.available) && bytesLabel(Math.max(0, values.total - values.available)) + ' of ' + bytesLabel(values.total) + ' in use',
+      values.swapUsed > 0 && bytesLabel(values.swapUsed) + ' moved to the drive',
+    ].filter(Boolean).join(' · ') + '. Closing a large app may make room.',
     expert: values } : null;
   return { finding, values };
+}
+
+function connectionHistory(ctx, disk, at) {
+  const cache = cacheFor(ctx);
+  const known = new Map((ctx.memo?.get('externalVolumes') ?? cache.externalVolumes ?? []).map(volume => [volume.key, volume]));
+  for (const volume of disk.volumes) {
+    const { key, external } = volume;
+    if (!external) { known.delete(key); continue; }
+    const previous = known.get(key);
+    const { drives, ...publicDetails } = volume;
+    known.set(key, { ...previous, ...publicDetails, lastSeen: at, disconnectedAt: null,
+      connectedSince: previous?.disconnectedAt ? at : previous?.connectedSince ?? at });
+  }
+  const current = new Set(disk.volumes.map(volume => volume.key));
+  for (const volume of known.values()) {
+    if (!current.has(volume.key) && disk.complete) volume.disconnectedAt ??= at;
+  }
+  cache.externalVolumes = [...known.values()];
+  ctx.memo?.set('externalVolumes', cache.externalVolumes);
+  return known;
 }
 
 export default {
   id: 'vitals', title: 'Machine health', every: minute,
   async run(ctx) {
     const at = Date.now();
-    const [disk, memory] = await Promise.all([measureVolumes(ctx, at), readMemory(ctx, at)]);
+    const cache = cacheFor(ctx);
+    const users = !cache.memoryUsers || at - cache.memoryUsers.at >= sampleInterval ?
+      memoryUsers(ctx).then(items => { cache.memoryUsers = { at, items }; }) : null;
+    const [disk, memory] = await Promise.all([readVolumes(ctx, { health: true }), readMemory(ctx, at), users]);
+    ctx.observeDrives?.(disk, at);
     const findings = [];
-    const volumes = disk.volumes.map(({ identity, sharedApfs, ...volume }) => {
-      const key = short(volume.mount + ':' + (identity ?? ''));
-      const { mount, label, total, free } = volume;
-      const points = sample(ctx.history, 'disk-' + key, { t: at, free, total }, at - 24 * hour);
+    const known = connectionHistory(ctx, disk, at);
+    const volumes = disk.volumes.map(({ drives, ...volume }) => {
+      const { key, mount, label, total, free } = volume;
+      if (!Number.isFinite(total)) return { ...volume, ttfHours: null };
+      const since = Math.max(at - 24 * hour, known.get(key)?.connectedSince ?? 0);
+      const points = sample(ctx.history, 'disk-' + key, { t: at, free, total }, since);
       const ttfHours = timeToFull(points);
-      const stats = { ...volume, ttfHours };
+      const baseline = points.find(point => point.t < at && point.total === total);
+      const trend = baseline ? { since: baseline.t, freeBytesChange: free - baseline.free } : null;
+      const stats = { ...volume, ttfHours, trend, historySeries: 'disk-' + key };
       const almostFull = free / total < 0.02;
       const filling = ttfHours !== null && ttfHours < 24;
       // The fixed 20 GB floor only makes sense on volumes big enough to hold it comfortably (>= 200 GB).
-      if (almostFull || filling || free / total < 0.10 || (total >= 200 * GiB && free < 20 * GiB)) {
-        findings.push({ id: findingId('vitals', 'disk', mount), kind: 'disk', level: almostFull || filling ? 'alarm' : 'warn',
-          title: ('Low disk space on ' + label.replace(/[\x00-\x1f\x7f]/gu, ' ')).slice(0, 80),
-          detail: filling ? 'This drive may be full within a day if current use continues.' : 'This drive is running low on free space.',
+      // A read-only volume (a disk image, a mounted installer or simulator runtime) cannot fill up or be cleaned.
+      if (!volume.readOnly && (almostFull || filling || free / total < 0.10 || (total >= 200 * GiB && free < 20 * GiB))) {
+        findings.push({ id: findingId('vitals', 'disk', key), kind: 'disk', level: almostFull || filling ? 'alarm' : 'warn',
+          title: ('Low disk space on ' + label).slice(0, 80),
+          detail: pathLabel(mount, ctx.platform.home) + ' · ' + bytesLabel(free) + ' free of ' + bytesLabel(total) +
+            ' · measured ' + dateLabel(at, at) + '. ' + (filling ? 'At this rate it may fill in ' + Math.max(1, Math.ceil(ttfHours)) + ' hours.' :
+              'Setting aside old files is reversible. Space becomes free when those files are emptied.'),
           paths: [mount], expert: stats });
       }
       return stats;
     });
+    for (const previous of known.values()) {
+      if (!previous.disconnectedAt) continue;
+      const date = dateLabel(previous.disconnectedAt, at);
+      const title = 'External drive “' + previous.label.slice(0, 49) + '” not connected since ' + date.split(' (')[0];
+      const volume = { ...previous, connected: false, lastMount: previous.mount, mount: null, health: 'unknown', ttfHours: null,
+        scan: scanSetting(previous, ctx.settings) };
+      volumes.push(volume);
+      findings.push({ id: findingId('vitals', 'drive-disconnected', volume.key), kind: 'drive-disconnected', level: 'info',
+        title, detail: 'External drive “' + previous.label + '” has been disconnected since ' + date + '. Last seen at ' +
+          pathLabel(volume.lastMount, ctx.platform.home) +
+          (volume.total ? ' · ' + bytesLabel(volume.total) : '') + '. Reconnect it to check its current space.',
+        expert: volume });
+    }
+
+    for (const report of driveHealthReport(disk.volumes, at, ctx.platform.os)) {
+      findings.push({ id: findingId('vitals', 'drive-health', report.key), kind: 'drive-health', level: 'warn',
+        title: report.title.slice(0, 80), detail: report.title + '. Back up this drive now. ' +
+          [report.labels, report.paths.map(path => pathLabel(path, ctx.platform.home)).join(', '),
+            report.capacities.map(bytesLabel).join(', '), 'checked ' + dateLabel(at, at)].filter(Boolean).join(' · ') + '.',
+        paths: report.paths, expert: report });
+    }
+    const health = disk.volumes.filter(volume => volume.health === 'unknown').map(volume => ({
+      area: 'drive health', source: volume.label, state: 'unsupported', note: ctx.platform.os === 'linux'
+        ? 'Drive health needs admin rights on Linux when the drive does not share it with this account.'
+        : 'This drive or its adapter did not report its health.',
+    }));
+    if (disk.volumes.length && !health.length) health.push({ area: 'drive health', source: 'Local drives', state: 'ok', note: '' });
+    if (!disk.volumes.length) health.push({ area: 'drive health', source: 'Local drives', state: 'no-access',
+      note: 'Kempt could not read health for any local drive.' });
+
     const mem = memory ? memoryFinding(ctx, memory, at) : null;
     if (mem?.finding) findings.push(mem.finding);
-    return { findings, inventory: { volumes, memory: mem?.values ?? null, at }, coverage: [
+    return { findings, inventory: { volumes, memory: mem?.values ?? null, topMemoryUsers: cache.memoryUsers?.items ?? null, topMemoryUsersAt: cache.memoryUsers?.at, at }, coverage: [
       { area: 'disk', source: 'Local volumes', state: disk.complete && volumes.length && !disk.missed ? 'ok' : volumes.length ? 'skipped' : 'no-access',
         note: disk.complete && !disk.missed ? '' : 'Some drives could not be checked.' },
+      { area: 'memory', source: 'Programs using memory', state: cache.memoryUsers?.items ? 'ok' : 'no-access',
+        note: cache.memoryUsers?.items ? '' : 'Memory use by program could not be read.' },
+      { area: 'disk', source: 'Network shares', state: 'unsupported', note: 'Kempt checks local drives only.' },
+      ...health,
       { area: 'memory', source: 'System memory', state: memory ? 'ok' : 'no-access', note: memory ? '' : 'Memory readings are unavailable.' },
     ] };
   },

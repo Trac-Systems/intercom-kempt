@@ -85,7 +85,7 @@ export function tidyPath(p, home) {
 export function mainVolume(volumes) {
   if (!Array.isArray(volumes) || !volumes.length) return null;
   const ok = volumes.filter(v => v && typeof v === 'object');
-  return ok.find(v => v.mount === '/' || /^[A-Za-z]:\\?$/.test(v.mount ?? '') && /^c/i.test(v.mount))
+  return ok.find(v => v.system && v.connected !== false) ?? ok.find(v => v.mount === '/' || /^[A-Za-z]:\\?$/.test(v.mount ?? '') && /^c/i.test(v.mount))
     ?? ok.find(v => v.mount === '/System/Volumes/Data')
     ?? ok.slice().sort((a, b) => (b.total ?? 0) - (a.total ?? 0))[0] ?? null;
 }

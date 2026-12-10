@@ -117,7 +117,8 @@ test('exclusions apply to candidate trees, caches, histories, and logs', async t
   assert.ok(forPath(logs).bytes < 50 * 1024 ** 2);
   assert.equal(forPath(claude).actions[0].id, 'quarantine');
   assert.deepEqual(forPath(codex).actions, []);
-  assert.equal(forPath(dirname(worktreeRecord)).fix, 'From the repository, run git worktree prune.');
+  assert.equal(forPath(dirname(worktreeRecord)).fix, '');
+  assert.match(forPath(dirname(worktreeRecord)).howTo, /git worktree prune --dry-run --verbose/u);
   assert.deepEqual(forPath(editorWorkspace).actions, []);
 });
 
@@ -155,3 +156,47 @@ test('Windows uses local and roaming defaults with injected paths for npm, pnpm 
   assert.equal(result.findings.find(finding => finding.paths.includes(logs))?.kind, 'log');
   assert.equal(result.findings.find(finding => finding.paths.includes(editorWorkspace))?.kind, 'cache');
 });
+
+for (const [os, protectedName] of [['darwin', 'Library'], ['linux', 'lost+found'], ['win32', 'System Volume Information']]) {
+  test(os + ' scans only approved local drives and skips protected folders and nested mounts', async t => {
+    const f = await fixture(t, os);
+    const volume = async (label, properties = {}, parent = f.root) => {
+      const mount = join(parent, label);
+      await mkdir(mount, { recursive: true });
+      return { label, mount, top: mount, connected: true, scan: true, ...properties };
+    };
+    const internal = await volume('Internal');
+    const external = await volume('External', { external: true, scan: null });
+    const readonly = await volume('Read-only', { readOnly: true });
+    const backup = await volume('Backup', { backup: true, scan: false });
+    const network = join(internal.mount, 'Network');
+    const volumes = [internal, external, readonly, backup];
+    f.ctx.readDrives = async () => ({ mountRows: volumes, volumes, excluded: [network] });
+    async function project(root, name) {
+      await f.file(join(root, name, 'package.json'), '{}');
+      return f.tree(join(root, name, 'node_modules'));
+    }
+    const internalOutput = await project(internal.mount, 'project');
+    const externalOutput = await project(external.mount, 'project');
+    const readonlyOutput = await project(readonly.mount, 'project');
+    const cache = join(external.mount, 'custom', 'npm-cache', '_cacache');
+    await f.tree(join(cache, 'content-v2'));
+    for (const root of [join(internal.mount, protectedName), join(internal.mount, '.kempt-quarantine'), network, backup.mount]) {
+      await project(root, 'hidden-project');
+    }
+    f.ctx.settings.roots.push(network, external.mount);
+    const before = await runScanner(garbage, f.ctx);
+    assert.deepEqual(new Set(before.findings.flatMap(finding => finding.paths)), new Set([internalOutput, readonlyOutput]));
+    assert.ok(before.coverage.some(c => c.source === 'External' && /Choose whether/u.test(c.note)));
+    assert.ok(before.coverage.some(c => c.source === 'Backup' && /backups/u.test(c.note)));
+    assert.ok(before.coverage.some(c => /Network shares|network shares/u.test(c.note)));
+    assert.deepEqual(before.findings.find(finding => finding.paths.includes(readonlyOutput)).actions, []);
+
+    external.scan = true;
+    const after = await runScanner(garbage, f.ctx);
+    assert.deepEqual(new Set(after.findings.flatMap(finding => finding.paths)),
+      new Set([internalOutput, readonlyOutput, externalOutput, cache]));
+    external.scan = false;
+    assert.ok(!(await runScanner(garbage, f.ctx)).findings.some(finding => finding.paths.includes(cache)));
+  });
+}

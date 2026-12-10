@@ -4,7 +4,8 @@ import { createHash } from 'node:crypto';
 export const LEVELS = ['alarm', 'warn', 'info', 'ok'];
 export const KINDS = [
   // space
-  'build-output', 'cache', 'log', 'agent-history', 'backup', 'leftover-process', 'watcher', 'disk', 'memory', 'quarantine',
+  'agent-created', 'build-output', 'cache', 'log', 'agent-history', 'backup', 'leftover-process', 'watcher', 'disk', 'drive-health',
+  'drive-disconnected', 'memory', 'quarantine',
   // safety
   'advisory', 'malicious-package', 'indicator', 'extension', 'mcp-server', 'agent-hook', 'agent-permission', 'startup',
   'secret', 'wallet', 'wallet-extension', 'seed-phrase', 'keystore', 'coverage-gap',
@@ -34,7 +35,8 @@ export function normalise(f, scanner) {
 }
 
 export function groupOf(kind) {
-  return ['build-output', 'cache', 'log', 'agent-history', 'backup', 'leftover-process', 'watcher', 'disk', 'memory', 'quarantine'].includes(kind) ? 'space' : 'safety';
+  return ['agent-created', 'build-output', 'cache', 'log', 'agent-history', 'backup', 'leftover-process', 'watcher', 'disk', 'drive-health',
+    'drive-disconnected', 'memory', 'quarantine'].includes(kind) ? 'space' : 'safety';
 }
 
 /**

@@ -147,6 +147,35 @@ Inventory server identity/transport, command basename or URL origin, package/ver
 | Zed agent | Settings W `%APPDATA%\Zed\settings.json`, M `~/.config/zed/settings.json`, L `$XDG_CONFIG_HOME/zed/settings.json`, `P/.zed/settings.json`. Thread store under platform app-data root, e.g. `threads/threads.db` in recent versions (private layout, unverified across versions). | User. JSONC `context_servers`, agent tool permissions and external agent configuration. General native shell hooks and exact thread DB model are version-dependent. [Zed MCP](https://zed.dev/docs/ai/mcp) · [Agent settings](https://zed.dev/docs/ai/configuration) · [Platform paths](https://github.com/zed-industries/zed/blob/main/crates/paths/src/paths.rs) | Vendor/GHAD and MCP baseline. | Native removal/export of retired threads and generated extension caches. Protect DB, WAL, settings and external-agent state. | Agent Client Protocol sessions can live with external clients. Legacy text threads differ. |
 | OpenCode | All `P/opencode.json[c]` and `~/.config/opencode/opencode.json[c]` with platform/XDG/`OPENCODE_CONFIG_DIR` overrides. Typical data `~/.local/share/opencode` or effective app data override, `opencode.db` on current versions and legacy `storage` (check platform/version). System-managed config directories per docs. | User. JSONC `mcp` and `permission`, plugin/hook declaration and stat DB/logs without evaluating plugin modules. [Config](https://opencode.ai/docs/config/) · [Permissions](https://opencode.ai/docs/permissions/) · [Plugins](https://opencode.ai/docs/plugins/) | Vendor/GHAD and npm mapping if confirmed. MCP baseline. | Native session deletion/archive after export and idle logs/cache. Protect SQLite/WAL, config and credentials. | Plugins can load arbitrary code, config can be remote or layered and legacy JSON can coexist with SQLite. |
 
+
+Kempt 0.2 adds the current-user checks below. `~` applies on W, M and L. The desktop configuration root is
+`%APPDATA%` on W, `~/Library/Application Support` on M and `$XDG_CONFIG_HOME` on L. The XDG data root defaults
+to `~/.local/share` on M/L and uses `%LOCALAPPDATA%` on W. Session sizes use file metadata. Agent configuration
+and session data stay on the machine.
+
+| Agent | Where Kempt looks on W / M / L | What Kempt checks |
+|---|---|---|
+| Hermes Agent | `$HERMES_HOME` or `~/.hermes` on all three. | Reads supported YAML settings, MCP, `.env` credential fingerprints, hook handlers and scheduled script registrations. Counts skills and measures `sessions`, `.hermes_history` and the session database. [Configuration](https://hermesagent.com/docs/user-guide/configuration) · [Hooks](https://hermesagent.com/docs/user-guide/features/hooks) · [Scheduled jobs](https://hermesagent.com/docs/user-guide/features/cron) |
+| Cline | Editor `User/globalStorage/saoudrizwan.claude-dev/settings/cline_mcp_settings.json` and Cline's `~/.cline/data/settings` on all three. | Checks MCP and visible approval settings, checks local hook scripts and sizes task data. [MCP settings](https://docs.cline.bot/mcp/mcp-overview) · [Hooks](https://docs.cline.bot/customization/hooks) |
+| Roo Code | Editor `User/globalStorage/rooveterinaryinc.roo-cline/settings/mcp_settings.json` and project `.roo/mcp.json` on all three. | Checks MCP and visible approval settings and sizes task data. [Using MCP](https://roocodeinc.github.io/Roo-Code/features/mcp/using-mcp-in-roo/) |
+| Kilo Code | Editor `User/globalStorage/kilocode.kilo-code/settings`, project `.kilocode/mcp.json` and home `.config/kilo` on W or XDG config `kilo` on M/L. | Checks supported JSON settings and measures local task data. [MCP settings](https://kilo.ai/docs/automate/mcp/using-in-kilo-code) |
+| OpenClaw | `$OPENCLAW_STATE_DIR` or `~/.openclaw` on all three, with `$OPENCLAW_CONFIG_PATH` when set. | Reads `openclaw.json`, `.env`, hook handlers and scheduled command registrations. Sizes agent session folders. [Configuration](https://docs.openclaw.ai/gateway/configuration) |
+| Amp | `amp` under XDG config/data roots. | Reads visible desktop or CLI JSON settings and measures local thread/session folders when present. [Amp manual](https://ampcode.com/docs) |
+| Qwen Code | `~/.qwen` on all three, plus project `.qwen/settings.json`. | Checks settings, MCP, registered command hooks and `.env`. Measures project and history folders. [Settings](https://qwenlm.github.io/qwen-code-docs/en/users/configuration/settings/) |
+| Crush | XDG data `crush` and `~/.config/crush` on W or XDG config `crush` on M/L. | Reads JSON settings and inspects `crushrc` as text. Measures known local session stores. [Configuration](https://crush.charm.land/configuration/index) |
+| Kiro | `~/.kiro` and desktop configuration root `Kiro/User` on all three. | Checks shared and agent settings, MCP approvals, hook entries and local session stores. [MCP settings](https://kiro.dev/docs/mcp/configuration/) · [Hooks](https://kiro.dev/docs/hooks/) |
+| Trae | `~/.trae` and desktop configuration root `Trae/User` on all three, if present. | Checks candidate MCP and settings JSON files and measures local history. Product version and Linux support can affect which paths exist. [Trae MCP](https://docs.trae.ai/ide/model-context-protocol) |
+| JetBrains AI Assistant and Junie | Versioned `JetBrains` configuration and data roots on W/M/L and `~/.junie`. | Looks for matching plugin folders and known MCP JSON filenames. Some settings and chat data use IDE-private formats. [IDE directories](https://www.jetbrains.com/help/idea/directories-used-by-the-ide-to-store-settings-caches-plugins-and-logs.html) · [Junie](https://junie.jetbrains.com/docs/) |
+| Warp | `~/.warp/.mcp.json` on all three, plus available Warp desktop configuration and session candidates. | Reads static settings and measures local session files. [Warp MCP](https://docs.warp.dev/agents/capabilities/mcp/) |
+| Augment | `~/.augment` and supported editor configuration roots on all three. | Checks Augment MCP entries and visible approval settings. Measures local threads when present. [Augment MCP](https://docs.augmentcode.com/setup-augment/mcp) |
+| LM Studio | `~/.lmstudio/mcp.json` on all three, plus desktop configuration root `LM Studio` and the M app bundle. | Checks MCP and measures local chats when present. [LM Studio MCP](https://lmstudio.ai/docs/app/mcp) |
+| Ollama | `~/.ollama` on all three, W local program files, M app/Homebrew and L common service/binary locations. | Checks visible settings and uses the OS listening-socket table to warn when an Ollama listener accepts connections beyond this computer. Some Linux process owners are visible only to the service user. [Ollama FAQ](https://docs.ollama.com/faq) |
+| Unknown agents | Bounded search beside home settings, XDG/AppData/Application Support and editor agent storage on all three. | Reports the directory and matching filenames as a coverage gap. |
+
+Some products keep permissions or history in an IDE's private database or remote account. The scanner
+uses documented text settings and selected path candidates. It does not open private credential databases,
+start servers, connect to MCP endpoints, or run hooks.
+
 ## 6. Startup and persistence points
 
 Inventory enabled state, owner, trigger, target path/signer and package ownership. Keep arguments redacted, preserve raw-state access locally and avoid evaluating target expressions. **Persistence feeds** means no verified bulk that maps configured entries and their intent. Use public hash/signature indicators when the exact executable matches, and the product's local trust API. A user-created or unknown entry requires context before remediation. [Sysinternals Autoruns](https://learn.microsoft.com/en-us/sysinternals/downloads/autoruns) · [Apple Platform Security](https://support.apple.com/guide/security/welcome/web)
@@ -242,13 +271,48 @@ Report logical bytes, allocated bytes and reclaimable estimates separately. Dedu
 
 ## 10. Machine vitals
 
-Read host and selected volume metrics as the current user. Elevated views apply only to documented protected counters/files. Sample locally on a monotonic clock and use wall time for display. A time-to-full estimate uses actual changes in caller-available bytes on a stable volume, a sustained positive consumption rate and a confidence/observation window. Suppress the estimate during flat/falling use, mount changes or an insufficient baseline. Distinguish metric availability and measurement units across OSes.
+Read host and local volume metrics as the current user. A time-to-full estimate uses actual changes in available
+bytes on a stable volume, a sustained positive consumption rate and enough consecutive observations. A disconnect
+ends that baseline. Kempt skips network shares, system mount points, and backup drives during drive-wide space
+scans. Internal non-system drives are included by default. Removable drives require the owner’s choice before a
+space scan, including when a mount point or drive letter changes.
+
+Set aside uses a writable, private folder on the source drive. The restore index stays in Kempt’s data folder.
+A drive must be present for restore or empty, and expiry pauses while Kempt cannot verify it. Filesystems that
+cannot protect the folder are ineligible. On Windows Kempt creates the hidden `.kempt-quarantine` folder with access
+only for the person and SYSTEM, and verifies it before each use. The system drive can use the existing private data-folder location on the same filesystem.
 
 | Item | Where the data lives on W / M / L | Deterministic read and access | Advisory feed and offline availability | Quarantine candidates and protected data | Gap |
 |---|---|---|---|---|---|
 | Disk free and time-to-full | W volume/mount API. M mounted volumes/APFS containers. L mount table `/proc/self/mountinfo` and mount filesystem. Local time series per volume. | User. W `GetDiskFreeSpaceExW` caller-available, total and free bytes with volume identity. M `statfs` or Foundation important/opportunistic-capacity keys as separate measures. L `statvfs` with `f_bavail × f_frsize` and total blocks. Compare sustained available-byte slopes. [Windows API](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-getdiskfreespaceexw) · [Apple volume capacity](https://developer.apple.com/documentation/foundation/urlresourcekey/volumeavailablecapacityforimportantusagekey) · [POSIX statvfs](https://pubs.opengroup.org/onlinepubs/9799919799/functions/statvfs.html) | N/A. Local measurements only. | Link to §9 candidate totals. Protect partition/volume metadata and rollback state. | Thin volumes, APFS shared/purgeable space, quotas, cloud placeholders and bursts make forecasts uncertain. |
+| Drive health | W Storage subsystem disk health and local volume mapping. M `diskutil info -plist` and APFS physical stores. L `/sys/block/*/device/state` and filesystem-to-device metadata from `lsblk`. | Read-only. W `Get-PhysicalDisk` and `Get-Disk`. M read available SMART status. L additionally uses `smartctl -H` when installed and readable by the current account. | N/A. Local measurements only. | Warn with the drive model and affected volumes when the drive reports a problem. Back up the drive. | Adapters, RAID controllers and some disks conceal health. Linux can require admin rights. Coverage names drives with unavailable readings. |
 | Memory pressure and commit | W OS physical and commit counters. M VM pressure, resident and cache counters. L `/proc/meminfo`, `/proc/pressure/memory` and optional cgroup v2 `memory.pressure`. | User. W `GlobalMemoryStatusEx` plus `GetPerformanceInfo` for commit/limit, PDH counters for sustained paging. M Dispatch memory pressure notifications plus `vm_stat`/Mach `host_statistics64` for page counts, Activity Monitor for validation. L parse `MemAvailable` and PSI `some/full`, cgroup scope where enabled. [Windows memory info](https://learn.microsoft.com/en-us/windows/win32/memory/memory-performance-information) · [Apple Activity Monitor](https://support.apple.com/guide/activity-monitor/view-memory-usage-actmntr1004/mac) · [Linux PSI](https://docs.kernel.org/accounting/psi.html) | N/A. Local measurements only. | Surface linked process and activity observations. Protect live memory and OS caches. | Percent used has different semantics. Container/machine views and optional counters vary. |
 | Swap / pagefile / compression | W paging-file subsystem and memory compression counters/platform UI. M VM swap and compressor. L `/proc/swaps`, `/proc/meminfo`, `/sys/block/zram*/mm_stat` and zswap sysfs/debugfs. | User where exposed. W `Win32_PageFileUsage` or PDH `Paging File` usage (some scopes require privilege), compression via supported counter where available or Task Manager, stable cross-version compressed-byte API unverified. M `sysctl vm.swapusage` and `vm_stat` compressor fields, page-size normalization. L parse `SwapTotal/SwapFree`, zram stats and optional zswap stats (debugfs can need root). [Windows pagefile usage](https://learn.microsoft.com/en-us/windows/win32/cimwin32prov/win32-pagefileusage) · [Apple memory metrics](https://support.apple.com/guide/activity-monitor/view-memory-usage-actmntr1004/mac) · [Linux zram](https://docs.kernel.org/admin-guide/blockdev/zram.html) · [zswap](https://docs.kernel.org/admin-guide/mm/zswap.html) | N/A. Local measurements only. | Observe only. Protect swap volumes/files, pagefile, hibernation and compressor state. | Compression size, compressed logical pages, swap commitment and real paging I/O measure different things. No common exact scalar. |
+
+### Agent workflow coverage
+
+| Check | Windows | macOS | Linux |
+|---|---|---|---|
+| Registered files and worktrees | Home and selected roots. Links, protected folders and credential locations are excluded. | Same scope and protections. | Same scope and protections. |
+| Registered processes | Process creation date and working set through the process inventory. Working folder from registration when supplied. | Process start and resident memory through `ps`. Visible working folder through bounded `lsof`. | Process start ticks through `/proc`, resident memory through `ps`, visible working folder through `/proc`. |
+| Path check before work | Bounded read-only sharing check and Git index review when Git is installed. | Bounded `lsof` and Git index review when Git is installed. | Bounded `lsof` and Git index review when Git is installed. |
+| Memory and CPU by program | Windows process query with executable and product folder grouping. | One process list grouped by app bundle or executable. | One process list with bounded `/proc` evidence for executable paths and user units. Flatpak and Snap apps can also group by package ID. |
+| Installed program and data size | Program Files, installation registry and common per-user install paths. Local, Roaming and LocalLow AppData by vendor and app. | System and user Applications folders. Application Support, Caches, Containers, Group Containers and Logs by bundle name or ID. Xcode developer data and Docker containers. | Common desktop entries, Flatpak installs and Snap archives. XDG config, cache, data and state plus Flatpak and Snap user data. |
+| Agent program size | Known agent homes and sessions. | Known agent homes and sessions. | Known agent homes and sessions. |
+| AgentHub apps | Inside AgentHub 0.2.43 or newer, Kempt uses the hub’s process IDs and disk totals. | Inside AgentHub 0.2.43 or newer, Kempt uses the hub’s process IDs and disk totals. | Inside AgentHub 0.2.43 or newer, Kempt uses the hub’s process IDs and disk totals. |
+| Browser process roles | Chrome and Chromium, Edge, Brave, Arc, Vivaldi, Opera, Firefox and Safari where the process identifies them. | The same browser families, including visible WebKit processes associated with Safari. | The same browser families where available, including Flatpak and Snap variants. |
+
+Kempt uses exact registered paths and observed PIDs. Container and branch registrations give the person
+the agent’s purpose and age for review. Git checks cover visible index and working-folder evidence and
+report a caution with incomplete evidence, including submodules and directories that exceed the check
+budget. The folder context uses the existing package lockfile parsers and reports when its bounds are reached.
+
+Program sizes cover discovered folders under a shared scan budget. Incomplete sizes show “at least”.
+AgentHub measures its own size and the installed apps’ app and data sizes in the background. Kempt shows
+“AgentHub is still measuring” while waiting for the first size. Memory totals include each app’s child processes.
+Custom installs, private folders and processes with restricted metadata may have incomplete attribution.
+The browser check uses process metadata. Firefox site grouping requires a visible site label and only the
+local owner can read it. Use the browser's own task or process manager for individual pages.
 
 ## Day-one must-haves
 
@@ -273,7 +337,6 @@ Read host and selected volume metrics as the current user. Elevated views apply 
 - Which project roots should be scanned automatically, and how should custom, removable, network and guest roots be authorized?
 - What per-device first-sync, refresh and disk budgets should drive feed selection and the agent's curated snapshot format?
 - What evidence threshold should trigger a warning for unknown publisher/source, an unversioned advisory or a browser store disappearance?
-- Where can cross-volume quarantine live, how long should it retain data and what restore guarantees apply when storage is constrained?
 - Should user, administrator and enterprise views share a scope policy for persistence queries, secrets scans and retention?
 - What representative inventories and harmless fixtures can validate parser coverage, final match yield and actual bytes reclaimed without collecting real secrets or wallet data?
 

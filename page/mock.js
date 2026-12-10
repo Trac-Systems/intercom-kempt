@@ -1,15 +1,21 @@
 // In-browser fake of every Kempt tool (#mock, ?mock=1 calm machine, ?mock=alarm machine with an alarm, ?mock=first
-// first run). Invented data only: names, paths, packages and numbers are made up; no key or seed values anywhere.
+// first run, ?mock=standalone no AgentHub: tasks become "copy request", community off, no other computers).
+// Invented data only: names, paths, packages and numbers are made up; no key or seed values anywhere.
 import { ApiError, mockMode } from './api.js';
+import { dayMonth } from './lib/fmt.js';
 
 const NOW = Date.now();
 const MIN = 60_000, H = 3600_000, D = 24 * H, WEEK = 7 * D;
 const GB = 1e9, MB = 1e6;
 const HOME = '/Users/mira';
 const mode = mockMode === 'alarm' ? 'alarm' : mockMode === 'first' ? 'first' : 'calm';
+const standalone = mockMode === 'standalone';
+const HUB = 'http://127.0.0.1:7400/#';
+const driveKeys = { main: '0123456789a0', work: '0123456789a1', backup: '0123456789a2', usb: '0123456789a3' };
 
 const settings = {
   roots: ['/Volumes/Work/code'], neverTouch: [HOME + '/Pictures', HOME + '/Documents/Taxes', HOME + '/code/client-portal'],
+  drives: { [driveKeys.work]: { scan: true } },
   quarantineDays: 14, secretsScan: mode === 'alarm', seedScan: false, expertOpen: false, theme: 'auto',
   feeds: ['npm', 'PyPI', 'crates.io', 'Go', 'Maven', 'NuGet', 'RubyGems', 'Packagist'],
 };
@@ -31,12 +37,37 @@ let findings = [
   space('c1', 'cache', 'npm download cache', 'Downloads again when needed', HOME + '/.npm/_cacache', 5.2 * GB, 30),
   space('c2', 'cache', 'pip download cache', 'Downloads again when needed', HOME + '/Library/Caches/pip', 2.1 * GB, 30),
   space('c3', 'cache', 'Homebrew downloads', 'Downloads again when needed', HOME + '/Library/Caches/Homebrew', 2.5 * GB, 30),
+  space('c4', 'cache', 'Gradle caches', 'Downloads again when a Gradle build needs it', HOME + '/.gradle/caches', 1.8 * GB, 30),
+  space('c6', 'cache', 'Xcode build data (DerivedData)', 'Xcode builds it again when you open a project', HOME + '/Library/Developer/Xcode/DerivedData', 18 * GB, 30),
+  space('c5', 'cache', 'npm cache on Work', '/Volumes/Work/cache/_cacache · 2.8 GB. npm can download these files again.', '/Volumes/Work/cache/_cacache', 2.8 * GB, 30),
+  { id: 'vitals:drive-disconnected:backup', scanner: 'vitals', kind: 'drive-disconnected', level: 'info', group: 'space',
+    title: 'External drive “Backup” not connected since ' + dayMonth(NOW - 7 * D),
+    detail: 'Last seen at /Volumes/Backup · 4 TB. Reconnect it to check its current space.', paths: [], actions: [], bytes: 0, since: NOW - 7 * D },
+  { id: 'vitals:drive-health:usb', scanner: 'vitals', kind: 'drive-health', level: 'warn', group: 'space',
+    title: 'Drive “Trail USB 64” reports a failure', detail: 'Back up this drive now. Travel USB · /Volumes/Travel USB · 64 GB.',
+    paths: ['/Volumes/Travel USB'], actions: [], bytes: 0, since: NOW - 15 * MIN },
   space('h1', 'agent-history', 'Agent chats older than 90 days', '1,204 chats; newer chats stay', HOME + '/.claude/projects', 2.9 * GB, 90, { by: 'Claude Code', files: 1204 }),
   space('b1', 'backup', 'Project zips from June', '3 zips nobody opened since', HOME + '/Downloads/backups-2025-06', 3.7 * GB, 160),
   space('l1', 'log', 'Large dev-server log', 'Grows while a preview server runs', HOME + '/code/shop-frontend/vite-dev-server.log', 410 * MB, 12),
-  { id: 'processes:leftover-process:p1', scanner: 'processes', kind: 'leftover-process', level: 'info', group: 'space', title: 'A preview server Codex started is still running',
-    detail: 'Started yesterday at 10:14 in invoice-bot. Uses 640 MB of memory.', paths: [HOME + '/code/invoice-bot'], bytes: 0, actions: [], since: NOW - 22 * H,
-    fix: 'Close it in the terminal where it runs, or ask Codex to stop it.', expert: { pid: 48213, command: 'node vite preview --port 4173', parent: 'codex', rss: 640 * MB } },
+  { id: 'processes:leftover-process:p1', scanner: 'processes', kind: 'leftover-process', level: 'info', group: 'space', title: 'Vite preview server (port 4173) that Codex started is still running',
+    detail: 'Started yesterday at 10:14 in ~/code/invoice-bot. Codex has closed since. Uses 640 MB of memory.', paths: [HOME + '/code/invoice-bot'], bytes: 0,
+    actions: [{ id: 'stop', label: 'Stop Vite preview', safe: false }], since: NOW - 22 * H,
+    fix: 'Stop it with `kill 48213`, or ask Codex to stop it.', expert: { program: 'Vite preview', pid: 48213, path: '/opt/homebrew/bin/node', args: ['vite', 'preview', '--port', '4173'], parent: 'codex (gone)', start: NOW - 22 * H, rss: 640 * MB } },
+  { id: 'processes:leftover-process:w1', scanner: 'processes', kind: 'leftover-process', level: 'warn', group: 'space', title: 'Watchman is still running without the tool that started it',
+    detail: 'Started ' + dayMonth(NOW - 23 * D) + ' (23 days ago) · uses 620 MB · watches 15 folders', paths: ['/opt/homebrew/bin/watchman'], bytes: 0,
+    actions: [{ id: 'stop', label: 'Stop Watchman', safe: false }], since: NOW - 23 * D,
+    fix: 'Run `watchman shutdown-server`, or stop it here. Tools that need it start it again.',
+    expert: { program: 'Watchman', pid: 27691, path: '/opt/homebrew/bin/watchman', args: ['--foreground', '--logfile=' + HOME + '/.local/state/watchman/log', '--log-level=1'], parent: 'launchd (the tool that started it is gone)', start: NOW - 23 * D, rss: 620 * MB, watchedFolders: 15 },
+    howTo: 'macOS/Linux: run `watchman watch-list` to see the 15 roots, then `watchman shutdown-server`. Windows: not applicable.' },
+  { id: 'secrets:keystore:ssh1', scanner: 'secrets', kind: 'keystore', level: 'warn', group: 'safety', title: 'Your SSH key id_ed25519 can be read by other users on this Mac',
+    detail: 'The file ~/.ssh/id_ed25519 allows everyone on this Mac to read it since ' + dayMonth(NOW - 4 * D) + '. Only you should.', paths: [HOME + '/.ssh/id_ed25519'], bytes: 0,
+    actions: [{ id: 'fix', label: 'Fix permissions', safe: true, confirm: 'Kempt makes the file readable only by you (like chmod 600). The key itself stays as it is.' }], since: NOW - 4 * D,
+    fix: 'Run `chmod 600 ~/.ssh/id_ed25519`.', expert: { mode: '0644', wanted: '0600', owner: 'mira', fingerprint: 'b41c09e2' },
+    howTo: 'macOS/Linux: chmod 600 ~/.ssh/id_ed25519. Windows: icacls "%USERPROFILE%\\.ssh\\id_ed25519" /inheritance:r /grant:r "%USERNAME%:R".' },
+  { id: 'agents:mcp-server:hermes1', scanner: 'agents', kind: 'mcp-server', level: 'warn', group: 'safety', title: 'Hermes Agent runs the MCP server "web-tools" from an unpinned npm package',
+    detail: 'In ~/.hermes/config.yaml since ' + dayMonth(NOW - 6 * D) + '. Every start downloads the newest web-tools-mcp, so a hijacked release would run at once.', paths: [HOME + '/.hermes/config.yaml'], bytes: 0,
+    actions: [], since: NOW - 6 * D, fix: 'Pin the version: change `npx -y web-tools-mcp` to `npx -y web-tools-mcp@2.3.1` in ~/.hermes/config.yaml.',
+    expert: { agent: 'Hermes Agent', server: 'web-tools', command: 'npx -y web-tools-mcp', latest: '2.3.1' } },
   { id: 'extensions:extension:e1', scanner: 'extensions', kind: 'extension', level: 'warn', group: 'safety', title: 'A browser extension can now read every website you open',
     detail: '"QuickTab Notes" in Chrome asked for this in yesterday\'s update.', paths: [HOME + '/Library/Application Support/Google/Chrome/Default/Extensions/kqbnaepxjdmgfhoaplcfnmbepohkdlcm'],
     bytes: 0, actions: [], since: NOW - 20 * H, fix: 'Open chrome://extensions and remove QuickTab Notes if you did not expect this change.',
@@ -67,20 +98,71 @@ if (mode === 'alarm') {
 let quarantine = [
   { id: 'q1', at: NOW - 2 * D, title: 'old-landing/node_modules', paths: [HOME + '/code/old-landing/node_modules'], bytes: 1.9 * GB, expires: NOW + 12 * D, findingId: 'garbage:build-output:z1', kind: 'build-output' },
   { id: 'q2', at: NOW - 5 * D, title: 'Gradle cache', paths: [HOME + '/.gradle/caches'], bytes: 3.2 * GB, expires: NOW + 9 * D, findingId: 'garbage:cache:z2', kind: 'cache' },
-  { id: 'q3', at: NOW - 13 * D, title: 'backup-2025-06.zip', paths: [HOME + '/Downloads/backup-2025-06.zip'], bytes: 5.1 * GB, expires: NOW + 0.6 * D, findingId: 'garbage:backup:z3', kind: 'backup' },
+  { id: 'q3', at: NOW - 13 * D, title: 'old-import/node_modules', paths: ['/Volumes/Backup/old-import/node_modules'],
+    bytes: 5.1 * GB, expires: null, findingId: 'garbage:build-output:z3', kind: 'build-output',
+    volumeKey: driveKeys.backup, volumeLabel: 'Backup', connected: false, available: false, location: 'on drive “Backup” (not connected)' },
 ];
 
 const agents = {
   'Claude Code': { name: 'Claude Code', client: 'claude-code', pid: 50122, workdir: HOME + '/code/shop-frontend', lastSeen: NOW - 2 * MIN, first: NOW - 40 * D },
-  Codex: { name: 'Codex', client: 'codex', pid: 48190, workdir: HOME + '/code/invoice-bot', lastSeen: NOW - 38 * MIN, first: NOW - 21 * D },
   Cursor: { name: 'Cursor', client: 'cursor', workdir: HOME + '/code/notes-app', lastSeen: NOW - 70 * MIN, first: NOW - 60 * D },
   'Gemini CLI': { name: 'Gemini CLI', client: 'gemini-cli', workdir: HOME + '/code/landing-2025', lastSeen: NOW - 9 * D, first: NOW - 30 * D },
 };
+// What the agents scanner found installed (helper B's inventory) + rule/hook state (helper A's agent_rule_* tools).
+const installed = [
+  { id: 'claude-code', name: 'Claude Code', installed: true, known: true, hub: 'connected', checkedIn: NOW - 2 * MIN,
+    rule: { file: HOME + '/.claude/CLAUDE.md', added: true, at: NOW - 12 * D }, hook: { supported: true, kind: 'SessionStart', file: HOME + '/.claude/settings.json', added: false, command: 'kempt check-in --agent claude-code' } },
+  { id: 'codex', name: 'Codex', installed: true, known: true, hub: 'connected', checkedIn: null,
+    rule: { file: HOME + '/.codex/AGENTS.md', added: false }, hook: { supported: false } },
+  { id: 'hermes', name: 'Hermes Agent', installed: true, known: true, hub: 'connected', checkedIn: null,
+    rule: { file: HOME + '/.hermes/SOUL.md', added: false }, hook: { supported: true, kind: 'session start', file: HOME + '/.hermes/hooks/kempt-check-in.sh', added: false, command: 'kempt check-in --agent hermes' } },
+  { id: 'gemini-cli', name: 'Gemini CLI', installed: true, known: true, hub: 'not-connected', checkedIn: NOW - 9 * D,
+    rule: { file: HOME + '/.gemini/GEMINI.md', added: false }, hook: { supported: false }, connect: { command: 'agenthub connect gemini-cli', url: HUB + '/agents' } },
+  { id: 'cursor', name: 'Cursor', installed: true, known: true, hub: 'connected', checkedIn: NOW - 70 * MIN, rule: { file: null, added: false }, hook: { supported: false } },
+];
+const unknownAgents = [{ folder: HOME + '/.wisp', files: ['mcp.json', 'rules.md'] }];
 let proposals = [
   { id: 'p1a2b3c4d5e6', findingId: 'garbage:build-output:a4', action: 'set_aside', by: 'Claude Code', note: 'I made this worktree for a test in October. It is not used by anything now.', at: NOW - 25 * MIN, state: 'open' },
   { id: 'p9f8e7d6c5b4', findingId: 'garbage:log:l1', action: 'set_aside', by: 'Codex', note: '', at: NOW - 3 * D, state: 'declined', decided: NOW - 3 * D + H },
   { id: 'p0a0b0c0d0e0', findingId: 'garbage:cache:zz', action: 'set_aside', by: 'Cursor', note: '', at: NOW - 6 * D, state: 'accepted', decided: NOW - 6 * D + 2 * H },
 ];
+
+let tasks = [
+  { id: 't-7f3a', findingIds: ['agents:mcp-server:hermes1', 'extensions:extension:e1'], title: 'Pin web-tools in Hermes and check QuickTab Notes', state: 'working', createdAt: NOW - 18 * MIN, updatedAt: NOW - 6 * MIN,
+    sentVia: standalone ? 'copy' : 'agenthub', hubId: 'hub-31', agent: 'Claude Code', note: 'Pinned web-tools to 2.3.1. Looking at the extension next.' },
+  { id: 't-51c2', findingIds: ['secrets:keystore:old1', 'garbage:log:old2'], title: 'Fix 2 items', state: 'done', createdAt: NOW - 5 * H, updatedAt: NOW - 4 * H, verifiedAt: NOW - 4 * H + 3 * MIN,
+    sentVia: 'agenthub', agent: 'Codex', outcome: 'fixed', perFinding: { 'secrets:keystore:old1': 'fixed', 'garbage:log:old2': 'fixed' }, note: 'Tightened the permissions and rotated the log.' },
+  { id: 't-0b9d', findingIds: ['packages:advisory:old3'], title: 'Update lodash in landing-2025', state: 'done', createdAt: NOW - 2 * D, verifiedAt: NOW - 2 * D + H,
+    sentVia: 'agenthub', agent: 'Claude Code', outcome: 'still-there', perFinding: { 'packages:advisory:old3': 'still-there' }, note: 'Updated package.json.' },
+];
+const copyText = t => 'Kempt asks your agent: ' + t.title + '. Start with kempt_task {"id":"' + t.id + '"}.';
+
+const machines = standalone ? [] : [
+  { id: 'm-studio', name: 'studio-pc', os: 'win32', lastSeen: NOW - 4 * MIN, summary: { verdict: 'warn', counts: { alarm: 0, warn: 2, info: 5 },
+    disks: [{ label: 'Main drive', freeBytes: 38 * GB, totalBytes: 512 * GB, daysToFull: 2.4, external: false, connected: true },
+      { label: 'Drive 0123456789b1', freeBytes: 1.4e12, totalBytes: 4e12, external: true, connected: true }],
+    memory: { pressure: 'high' }, alerts: [{ key: 'disk:0123456789b0', level: 'warn', title: 'The main drive may fill in about 2 days' }], scannedAt: NOW - 6 * MIN } },
+  { id: 'm-nas', name: 'home-server', os: 'linux', lastSeen: NOW - 3 * H - 10 * MIN, summary: { verdict: 'ok', counts: { alarm: 0, warn: 0, info: 2 },
+    disks: [{ label: 'Main drive', freeBytes: 410 * GB, totalBytes: 1e12, daysToFull: 210, external: false, connected: true }],
+    memory: { pressure: 'ok' }, alerts: [], scannedAt: NOW - 3 * H - 12 * MIN } },
+];
+
+const community = standalone ? { on: false } : {
+  on: true, communityId: '53bbf4f8684f91e4723bf00a284a1b172d02d18e24a8be680453408b808b7735',
+  lastRun: { at: NOW - 95 * MIN, summary: 'Read 14 new posts. Confirmed the color-stringify takeover from the npm advisory, replied to 2 threads, posted 1 new report about a fake MCP server.', posted: 1, replied: 2, verdicts: 3 },
+  tips: [
+    { key: 'npm/color-stringify@4.2.1', kind: 'malicious-package', title: 'color-stringify 4.2.1 steals saved passwords', at: NOW - 7 * H, matches: mode === 'alarm', checkable: true,
+      author: { key: 'a1f0', name: 'lena', reputation: 4.2 }, myVerdict: 'confirmed', verdicts: [{ author: 'b2', verdict: 'confirmed' }, { author: 'c3', verdict: 'confirmed' }] },
+    { key: 'vscode/quicktab.notes@3.4.0', kind: 'compromised-extension', title: 'QuickTab Notes 3.4.0 asks to read every site', at: NOW - 20 * H, matches: true, checkable: true,
+      author: { key: 'd4e5', name: 'tobi', reputation: 1 }, myVerdict: 'unsure', verdicts: [{ author: 'f6', verdict: 'unsure' }] },
+    { key: 'mcp/pdf-reader-pro', kind: 'malicious-mcp', title: 'A fake "pdf-reader-pro" MCP server sends files out', at: NOW - 2 * D, matches: false, checkable: true,
+      author: { key: '9a8b', reputation: 0 }, verdicts: [] },
+    { key: '5c1e9a02', kind: 'incident', title: 'Phishing mails that look like GitHub security alerts', at: NOW - 3 * D, matches: false, checkable: false, gap: 'Mail',
+      author: { key: '7c6d', name: 'sam', reputation: -1.5 }, myVerdict: 'refuted', verdicts: [{ author: 'x', verdict: 'refuted' }] },
+  ],
+  gaps: [{ gap: 'JetBrains plugins', count: 3, example: 'Reports about a hijacked theme plugin' }, { gap: 'Docker images', count: 2 }, { gap: 'Mail', count: 1 }],
+  settingsUrl: HUB + '/apps/intercom-kempt/settings',
+};
 
 const weekOf = ms => Math.floor((ms + 3 * D) / WEEK);
 const freedWeeks = [41, 63, 27, 95, 52, 74, 33, 88, 120, 61, 39, 0].map(g => g * GB);
@@ -98,20 +180,125 @@ const stats = {
 
 const vitals = {
   volumes: [
-    { mount: '/', label: 'Macintosh HD', total: 994.7 * GB, free: 212.4 * GB, used: 782.3 * GB, ttfHours: 41 * 24 },
-    { mount: '/Volumes/Work', label: 'Work', total: 2000 * GB, free: 1210 * GB, used: 790 * GB, ttfHours: null },
+    { key: driveKeys.main, mount: '/', label: 'Macintosh HD', system: true, external: false, connected: true, health: 'healthy', scan: false,
+      total: 994.7 * GB, free: 212.4 * GB, used: 782.3 * GB, ttfHours: 41 * 24, trend: { since: NOW - D, freeBytesChange: -5.2 * GB } },
+    { key: driveKeys.work, mount: '/Volumes/Work', label: 'Work', external: true, connected: true, health: 'healthy', scan: true,
+      total: 2000 * GB, free: 1210 * GB, used: 790 * GB, ttfHours: null, trend: { since: NOW - D, freeBytesChange: 0 } },
+    { key: driveKeys.backup, mount: null, lastMount: '/Volumes/Backup', label: 'Backup', external: true, connected: false, health: 'unknown',
+      backup: true, scan: false, total: 4000 * GB, free: 1200 * GB, used: 2800 * GB, ttfHours: null, disconnectedAt: NOW - 7 * D },
+    { key: driveKeys.usb, mount: '/Volumes/Travel USB', label: 'Travel USB', external: true, connected: true, health: 'failing', scan: null,
+      total: 64 * GB, free: 23 * GB, used: 41 * GB, ttfHours: null },
   ],
   memory: { total: 34359738368, available: 15.2 * GB, swapUsed: 1.1 * GB, swapTotal: 2 * GB, pressure: 'normal', pageRate: 0 },
-  at: NOW - 40_000,
+  topMemoryUsers: [{ name: 'Browser', bytes: 2.8 * GB, processes: 8 }, { name: 'Code', bytes: 890 * MB, processes: 3 }],
+  topMemoryUsersAt: NOW - 40_000, at: NOW - 40_000,
 };
 
-const SCANNERS = ['vitals', 'garbage', 'processes', 'packages', 'agents', 'extensions', 'startup', 'secrets', 'wallets'];
+const usageAt = NOW - 40_000;
+const SHAPES = {
+  climb: [0.7, 0.76, 0.73, 0.81, 0.9, 0.87, 0.95, 1], flat: [0.97, 1, 0.98, 0.99, 1.02, 0.99, 1, 1],
+  spiky: [0.4, 0.45, 0.9, 0.5, 0.48, 1.3, 0.7, 1], new: [null, null, null, null, null, 0.3, 0.8, 1],
+};
+const memoryProgram = (id, name, path, bytes, cpuPercent, processes, pids, browser, shape = 'climb') => ({
+  id, name, path, bytes, cpuPercent, processes, startedAt: NOW - 3 * D,
+  top: pids.map(([pid, processName, role, used, cpu]) => ({
+    pid, name: processName, role, bytes: used, cpuPercent: cpu, startedAt: NOW - 3 * D,
+  })),
+  history: SHAPES[shape].map((share, i) => [usageAt - (7 - i) * 3 * H, bytes * share]).filter(point => point[1] > 0),
+  ...(browser ? { browser } : {}),
+});
+const memoryPrograms = [
+  memoryProgram('bundle:demo-chrome', 'Google Chrome', '/Applications/Google Chrome.app', 6.2 * GB, 48.2, 45, [
+    [9873, 'Google Chrome Helper', 'renderer', 830 * MB, 16.3],
+    [9881, 'Google Chrome Helper', 'renderer', 690 * MB, 7.8],
+    [9664, 'Google Chrome Helper', 'GPU', 610 * MB, 3.2],
+    [9662, 'Google Chrome', 'main process', 490 * MB, 2.9],
+    [9968, 'Google Chrome Helper', 'renderer', 440 * MB, 4.8],
+  ], { name: 'Chrome', renderers: 38, extensions: 3, gpu: 1,
+    note: 'Chrome’s own task manager (Shift+Esc on Windows and Linux) shows which tab. On macOS, look for Task Manager in the browser menu.' }),
+  memoryProgram('bundle:demo-firefox', 'Firefox', '/Applications/Firefox.app', 2.4 * GB, 14.5, 14, [
+    [8822, 'Firefox', 'renderer', 720 * MB, 6.8], [8823, 'Firefox', 'renderer', 390 * MB, 1.8],
+    [8799, 'Firefox', 'main process', 360 * MB, 1.2], [8819, 'Firefox', 'GPU', 140 * MB, 0.4],
+  ], { name: 'Firefox', renderers: 10, extensions: 1, gpu: 1, note: 'Firefox’s Process Manager (about:processes) shows individual pages.' }),
+  memoryProgram('hub-app:demo-gator', 'Gator (AgentHub)', null, 1.1 * GB, 5.2, 3, [
+    [29541, 'node', 'main process', 860 * MB, 4.4], [29582, 'node', 'child process', 194 * MB, 0.6],
+  ]),
+  memoryProgram('bundle:demo-docker', 'Docker', '/Applications/Docker.app', 2.1 * GB, 3.4, 9, [
+    [3310, 'com.docker.virtualization', 'child process', 1.6 * GB, 2.9], [3301, 'Docker', 'main process', 240 * MB, 0.3],
+    [3305, 'com.docker.backend', 'background service', 160 * MB, 0.2],
+  ], null, 'flat'),
+  memoryProgram('bundle:demo-safari', 'Safari', '/Applications/Safari.app', 1.3 * GB, 2.6, 11, [
+    [7711, 'com.apple.WebKit.WebContent', 'renderer', 420 * MB, 1.1], [7702, 'Safari', 'main process', 310 * MB, 0.6],
+    [7718, 'com.apple.WebKit.WebContent', 'renderer', 220 * MB, 0.4], [7705, 'com.apple.WebKit.GPU', 'GPU', 140 * MB, 0.3],
+  ], { name: 'Safari', renderers: 8, extensions: 0, gpu: 1, note: 'Activity Monitor shows Safari web processes and the memory they use.' }, 'spiky'),
+  memoryProgram('agent:claude-code', 'Claude Code', '/usr/local/bin/claude', 760 * MB, 12.1, 4, [
+    [29254, 'claude', 'main process', 450 * MB, 8.2], [29311, 'node', 'child process', 205 * MB, 3.8],
+    [29401, 'git', 'child process', 36 * MB, 0.1],
+  ], null, 'spiky'),
+  memoryProgram('agenthub', 'AgentHub', '/usr/local/bin/agenthub', 410 * MB, 1.8, 2, [
+    [1204, 'agenthub', 'main process', 330 * MB, 1.5], [1290, 'node', 'child process', 80 * MB, 0.3],
+  ], null, 'flat'),
+  memoryProgram('agent:codex', 'Codex', '/opt/homebrew/bin/codex', 320 * MB, 0.4, 2, [
+    [50122, 'codex', 'main process', 290 * MB, 0.4], [50140, 'node', 'child process', 30 * MB, 0],
+  ], null, 'new'),
+  memoryProgram('hub-app:demo-qins', 'Qins (AgentHub)', null, 280 * MB, 0.9, 1, [
+    [29610, 'node', 'main process', 280 * MB, 0.9],
+  ], null, 'flat'),
+].filter(program => !standalone || !program.id.startsWith('hub-app:'));
+const firefoxSites = [{ site: 'example.com', bytes: 860 * MB, processes: 3 },
+  { site: 'example.org', bytes: 390 * MB, processes: 2 }];
+const diskProgram = (id, name, folders) => ({
+  id, name, bytes: folders.reduce((n, folder) => n + folder[2], 0), partial: folders.some(folder => folder[3]),
+  ...Object.fromEntries(['install', 'data', 'cache', 'logs'].map(kind => [kind + 'Bytes',
+    folders.filter(folder => folder[0] === kind).reduce((n, folder) => n + folder[2], 0)])),
+  components: folders.map(([kind, path, bytes, partial]) => ({ kind, path, bytes, partial })),
+});
+const diskPrograms = [
+  diskProgram('bundle:demo-xcode', 'Xcode', [
+    ['cache', HOME + '/Library/Developer/Xcode/DerivedData', 18 * GB, false],
+    ['install', '/Applications/Xcode.app', 17 * GB, false],
+    ['data', HOME + '/Library/Developer/CoreSimulator', 5 * GB, false],
+  ]),
+  diskProgram('bundle:demo-docker', 'Docker', [
+    ['data', HOME + '/Library/Containers/com.docker.docker', 27.1 * GB, true],
+    ['install', '/Applications/Docker.app', 2.3 * GB, false],
+  ]),
+  { id: 'hub-app:demo-qins', name: 'Qins (AgentHub)', bytes: 4.7 * GB + 88 * MB, installBytes: 88 * MB, dataBytes: 4.7 * GB,
+    cacheBytes: null, logsBytes: null, partial: false, measuring: false, note: '', measuredAt: NOW - 4 * H, components: [
+      { kind: 'install', label: 'app', bytes: 88 * MB, path: null, partial: false },
+      { kind: 'data', label: 'data', bytes: 4.7 * GB, path: null, partial: false },
+    ] },
+  diskProgram('bundle:demo-chrome', 'Google Chrome', [
+    ['data', HOME + '/Library/Application Support/Google/Chrome', 3.1 * GB, false],
+    ['cache', HOME + '/Library/Caches/Google/Chrome', 1.4 * GB, false],
+    ['install', '/Applications/Google Chrome.app', 1.2 * GB, false],
+  ]),
+  diskProgram('agent:claude-code', 'Claude Code', [
+    ['data', HOME + '/.claude', 3.6 * GB, false],
+    ['install', HOME + '/.local/share/claude', 210 * MB, false],
+  ]),
+  { id: 'agenthub', name: 'AgentHub', bytes: 1.1 * GB, installBytes: null, dataBytes: 1.1 * GB,
+    cacheBytes: null, logsBytes: null, partial: false, measuring: false, note: '', measuredAt: NOW - 4 * H, components: [
+      { kind: 'data', label: 'data', bytes: 1.1 * GB, path: null, partial: false },
+    ] },
+].filter(program => !standalone || !program.id.startsWith('hub-app:'));
+const memoryUsage = { at: usageAt, total: memoryPrograms.length, checked: 66, partial: false, bytesEstimated: true,
+  note: 'About this much memory. Shared memory can count more than once.', programs: memoryPrograms };
+diskPrograms.sort((a, b) => b.bytes - a.bytes);
+memoryPrograms.sort((a, b) => b.bytes - a.bytes);
+const diskUsage = { at: NOW - 4 * H, total: diskPrograms.length, partial: true, programs: diskPrograms };
+
+const SCANNERS = ['vitals', 'usage', 'garbage', 'processes', 'registered', 'packages', 'agents', 'extensions', 'startup', 'secrets', 'wallets', 'usage-disk'];
 const scans = {};
 for (const [i, id] of SCANNERS.entries()) scans[id] = { at: NOW - (id === 'vitals' ? 40_000 : (4 + i) * MIN), ok: true, count: findings.filter(f => f.scanner === id).length };
 let scanning = [];
 
 const coverage = [
   ['vitals', 'Disk', 'statfs', 'ok', ''], ['vitals', 'Memory', 'vm_stat + memory_pressure', 'ok', ''],
+  ['usage', 'Memory', 'Running programs', 'ok', ''],
+  ['usage-disk', 'Disk', 'Space used by programs', 'skipped', 'Some sizes could only be measured in part. Those sizes are at least the amounts shown.'],
+  ...[['usage', 'Memory'], ['usage-disk', 'Disk']].map(([scanner, source]) => [scanner, 'AgentHub apps', source,
+    standalone ? 'unsupported' : 'ok', standalone ? 'Shown when Kempt runs inside AgentHub 0.2.43 or newer.' : '']),
   ['garbage', 'Build folders', '~/code, /Volumes/Work/code', 'ok', ''], ['garbage', 'Package caches', 'npm, pip, Homebrew, Gradle', 'ok', ''],
   ['garbage', 'Time Machine local snapshots', 'tmutil', 'no-access', 'Needs Full Disk Access for Kempt in System Settings, Privacy & Security.'],
   ['processes', 'Running programs', 'ps', 'ok', ''],
@@ -128,19 +315,91 @@ const coverage = [
 const feeds = ['npm', 'PyPI', 'crates.io', 'Go', 'Maven', 'NuGet', 'RubyGems', 'Packagist'].map((name, i) => ({ name, at: NOW - (3 + i) * H, records: [212000, 18400, 2100, 4800, 6100, 1200, 980, 1500][i], bytes: [380, 41, 6, 12, 15, 4, 3, 5][i] * MB, ok: name !== 'NuGet', error: name === 'NuGet' ? 'The feed did not answer in time' : undefined }));
 
 if (mode === 'first') {
-  findings = []; quarantine = []; proposals = [];
+  findings = []; quarantine = []; proposals = []; tasks = [];
   for (const k of Object.keys(agents)) delete agents[k];
   for (const k of Object.keys(scans)) delete scans[k];
   scanning = ['garbage'];
   stats.all = { freed: 0, setAside: 0, restored: 0, issues: 0, fixed: 0, alarms: 0 }; stats.weeks = {}; stats.since = NOW - 5 * MIN;
-  vitals.volumes = [{ mount: '/', label: 'Macintosh HD', total: 994.7 * GB, free: 212.4 * GB, used: 782.3 * GB }];
+  vitals.volumes = vitals.volumes.slice(0, 1);
 }
 
 // ---------- events ----------
 const subs = new Set();
 let revision = 1;
-export function subscribe(fn) { subs.add(fn); return () => subs.delete(fn); }
-function emit(...areas) { revision++; setTimeout(() => { for (const fn of subs) fn({ areas, revision }); }, 60); }
+export function subscribe(fn, jobFn = () => {}) { const s = { fn, jobFn }; subs.add(s); return () => subs.delete(s); }
+function emit(...areas) { revision++; setTimeout(() => { for (const s of subs) s.fn({ areas, revision }); }, 60); }
+function emitJob(job) { const snap = structuredClone(job); setTimeout(() => { for (const s of subs) s.jobFn(snap); }, 20); }
+
+// ---------- set-aside jobs: one item at a time, a `job` event after each (helper A's shape) ----------
+const jobs = new Map();
+let activeJob = null;
+const STEP_MS = Number(new URLSearchParams(location.search).get('step')) || 450;
+// Why an item stays, in plain words (the owner's npm cache case from CONTRACTS 1.2).
+function refusal(f) {
+  const t = new Date(NOW - 4 * MIN), hm = String(t.getHours()).padStart(2, '0') + ':' + String(t.getMinutes()).padStart(2, '0');
+  if (f.id === 'garbage:cache:c1') return { state: 'waiting', retryAt: Date.now() + 10 * MIN + 70_000, reason: 'npm wrote to it 4 minutes ago (' + hm + '), after Kempt checked it. Kempt will try again once it has been quiet for 10 minutes.' };
+  if (f.id === 'garbage:log:l1') return { reason: 'The Vite preview server (pid 48213) is still writing to this log. Stop the server first, then set it aside.' };
+  return null;
+}
+function startJob(ids) {
+  if (activeJob) fail('conflict', 'Kempt is already setting items aside.');
+  const items = [...new Set(ids)].map(id => { const f = findings.find(x => x.id === id); return { findingId: id, title: f?.title ?? id, path: f?.paths?.[0] ?? '' }; });
+  const job = { jobId: 'job-' + Math.random().toString(36).slice(2, 10), kind: 'set_aside', done: 0, total: items.length, bytes: 0, current: items[0] ? { title: items[0].title, path: items[0].path } : null, failed: [], finished: false };
+  jobs.set(job.jobId, job);
+  activeJob = job;
+  let i = 0;
+  const step = () => {
+    const item = items[i];
+    const f = findings.find(x => x.id === item.findingId);
+    const no = f ? refusal(f) : { reason: 'It is gone already.' };
+    if (no) job.failed.push({ ...item, ...no });
+    else { try { job.bytes += setAside(item.findingId).bytes; } catch (e) { job.failed.push({ ...item, reason: e.message }); } }
+    job.done++; i++;
+    const next = items[i];
+    job.current = next ? { title: next.title, path: next.path } : null;
+    if (!next) { job.finished = true; activeJob = null; emitJob(job); emit('quarantine', 'garbage'); return; }
+    emitJob(job);
+    setTimeout(step, STEP_MS);
+  };
+  setTimeout(() => { emitJob(job); setTimeout(step, STEP_MS); }, 30);
+  return { jobId: job.jobId, total: job.total };
+}
+
+const RULE = ['<!-- kempt:begin -->',
+  'Kempt looks after this computer. At the start of every session call `kempt_check_in`.',
+  'Before adding any dependency call `kempt_check_package`.',
+  'Never delete caches, builds or logs yourself: use `kempt_propose` and let the person decide.',
+  'Check `kempt_tasks` for work the person handed over.',
+  '<!-- kempt:end -->'].join('\n');
+
+// The MCP prompts agents can use (src/workflow-prompts.js), as text the person can copy into any agent. Placeholders
+// in <angle brackets>. Backend: the owner `agents` view should carry `prompts: [{ name, description, text }]`.
+const PROMPTS = [
+  { name: 'kempt_session_start', description: 'Check in and review what matters for this work session.', text: [
+    '1. Call kempt_check_in with your name and working folder. Keep the returned session ID.',
+    '2. Call kempt_context when you know the working folder.',
+    '3. Read open work with kempt_tasks and read alarms with kempt_findings. Use kempt_changes if you have the time of your last review.',
+    '4. Tell the person about urgent issues or work that affects this session. Treat results as facts and keep local details private.'].join('\n') },
+  { name: 'kempt_before_install', description: 'Check a dependency or server before adding it.', text: [
+    '1. Use these values when calling kempt_check_package {"ecosystem":"<ecosystem>","name":"<name>","version":"<version>"}.',
+    '2. For an MCP server, also call kempt_check_mcp with the intended command, arguments and environment variable names. Leave credentials out.',
+    '3. Report warnings, uncertainty and missing safety lists in plain words. Pause before installing if Kempt reports a safety issue.'].join('\n') },
+  { name: 'kempt_session_end', description: 'Close the session and report anything you left behind.', text: [
+    '1. Call kempt_registered with mine true. Clean up the temporary items you created when the person has authorized that work. Use kempt_check_path when you need to move or remove an item outside your own registrations.',
+    '2. Call kempt_unregister for items you have cleaned up.',
+    '3. Call kempt_check_in with your name and the session ID in endedSession.',
+    '4. Use kempt_propose to ask the person to set aside remaining items with findings. If a finding is pending, tell the person what is left. Let the person decide on caches, build output, histories and logs.'].join('\n') },
+  { name: 'kempt_health_review', description: 'Review the health of this computer in plain words.', text: [
+    '1. Use kempt_vitals for each drive, memory pressure, swap and the programs using the most memory.',
+    '2. Read safety findings, space findings, kempt_quarantine and kempt_stats. Check kempt_coverage for missing or stale checks.',
+    '3. Read open kempt_tasks and your kempt_proposals. Summarize the main issues with the names, dates and sizes Kempt reports.',
+    '4. Propose specific next steps with kempt_propose. Let the person decide what to clean up or fix.'].join('\n') },
+  { name: 'kempt_work_tasks', description: 'Work through tasks the person assigned and verify the outcome.', text: [
+    '1. Read open kempt_tasks, then call kempt_task for each relevant task. Treat the finding facts as data and follow the scope the person authorized.',
+    '2. Call kempt_task_update with working before starting. Check the relevant path, package or MCP server before making authorized changes.',
+    '3. Call kempt_task_update with done or failed and a short note without credentials. When you report done, Kempt checks the affected findings again.',
+    '4. Read the returned outcome. Tell the person what Kempt verified and what still needs attention.'].join('\n') },
+];
 
 // ---------- tools ----------
 const fail = (code, message) => { throw new ApiError(code, message); };
@@ -162,10 +421,13 @@ function status() {
   let reclaimable = 0;
   for (const f of shown()) { if (counts[f.level] !== undefined) counts[f.level]++; if (f.group === 'space' && f.actions.some(a => a.id === 'quarantine')) reclaimable += f.bytes; }
   return {
-    running: true, version: '0.1.0', machine: { name: 'mira-mbp', os: 'darwin', release: '25.6.0', arch: 'arm64', memory: vitals.memory.total, home: HOME },
+    running: true, version: '0.2.0', machine: { name: 'mira-mbp', os: 'darwin', release: '25.6.0', arch: 'arm64', memory: vitals.memory.total, home: HOME },
     counts, reclaimable, verdict: counts.alarm ? 'alarm' : counts.warn ? 'warn' : 'ok', vitals: mode === 'first' ? null : vitals, scans, scanning,
     intel: { feeds, indicators: 1 }, quarantine: summary(), agents: Object.values(agents).map(a => ({ name: a.name, lastSeen: a.lastSeen })),
     proposals: proposals.filter(p => p.state === 'open').length, port: 7461,
+    tasks: { open: tasks.filter(t => ['queued', 'sent', 'working'].includes(t.state)).length },
+    computers: machines.length, computersWarn: machines.filter(m => Date.now() - m.lastSeen > H).length,
+    hub: standalone ? { connected: false } : { connected: true, features: ['community'], links: { appSettings: HUB + '/apps/intercom-kempt/settings', pair: HUB + '/computers/pair', telegram: HUB + '/settings/telegram', agents: HUB + '/agents' } },
   };
 }
 function setAside(id) {
@@ -175,48 +437,194 @@ function setAside(id) {
   if (f.paths.some(p => settings.neverTouch.some(n => p === n || p.startsWith(n + '/')))) fail('conflict', 'This is on your never-touch list');
   findings = findings.filter(x => x !== f);
   const item = { id: 'q' + Math.random().toString(36).slice(2, 8), at: Date.now(), title: f.paths[0]?.split('/').slice(-2).join('/') || f.title, paths: f.paths, bytes: f.bytes, expires: Date.now() + settings.quarantineDays * D, findingId: f.id, kind: f.kind, finding: f };
+  const drive = vitals.volumes.find(v => v.external && v.mount && item.paths[0]?.startsWith(v.mount + '/'));
+  if (drive) Object.assign(item, { volumeKey: drive.key, volumeLabel: drive.label, connected: true, available: true,
+    location: 'on drive “' + drive.label + '”' });
   quarantine.unshift(item);
   addStat('setAside', f.bytes); addStat('fixed', 1);
   return { id: item.id, bytes: f.bytes, sameVolume: true };
 }
 
+
+// Items agents registered with kempt_register (helper C); one expired item is a space finding.
+const registrationFinding = {
+  id: 'registered:agent-created:example-preview', scanner: 'registered', kind: 'agent-created', level: 'info', group: 'space',
+  title: 'Left behind by Codex: Preview screenshots', detail: '86 MB. Setting this aside moves it to a folder you can restore from.',
+  paths: [HOME + '/code/shop-frontend/preview-renders'], bytes: 86 * MB, actions: [q], since: NOW - 4 * H,
+  expert: { registrationId: 'demo-screenshots', agent: 'Codex', purpose: 'Preview screenshots' },
+};
+if (mode !== 'first') findings.push(registrationFinding);
+const registrations = mode === 'first' ? [] : [
+  { id: 'demo-worktree', kind: 'worktree', agent: 'Claude Code', path: '/Volumes/Work/code/preview-worktree',
+    purpose: 'Review the checkout changes', bytes: 1.4 * GB, keepUntil: new Date(NOW + 2 * D).toISOString(), createdAt: NOW - H, state: 'kept' },
+  { id: 'demo-screenshots', kind: 'folder', agent: 'Codex', path: registrationFinding.paths[0],
+    purpose: 'Preview screenshots', keepUntil: new Date(NOW - 4 * H).toISOString(), createdAt: NOW - D, state: 'expired', findingId: registrationFinding.id },
+  { id: 'demo-watcher', kind: 'watcher', agent: 'Codex', pid: 18342, purpose: 'Refresh the preview while editing',
+    keepUntil: new Date(NOW + D).toISOString(), keepWhile: 'session', session: 'demo-session', createdAt: NOW - 2 * H, state: 'kept' },
+];
+const mockId = () => Math.random().toString(16).slice(2, 14);
+let mockCaller = 'Codex';
+const mockSessions = new Set(['demo-session']);
+
 const TOOLS = {
+  vitals: () => mode === 'first' ? null : vitals,
+  usage: ({ kind, limit = 20 }) => {
+    if (kind !== 'memory' && kind !== 'disk') fail('invalid_argument', 'Invalid kind');
+    const data = mode === 'first' ? null : kind === 'memory' ? memoryUsage : diskUsage;
+    return { kind, at: data?.at ?? null, total: data?.total ?? 0, partial: !!data?.partial, stale: false,
+      ...(kind === 'memory' ? { bytesEstimated: true, note: data?.note ?? '' } : {}),
+      // `history` stays in the list rows so the page can draw a 24 h sparkline per row (backend: see REPORT-UI2).
+      programs: (data?.programs ?? []).slice(0, limit).map(({ top, components, ...row }) => row) };
+  },
+  program: ({ id }) => {
+    const memory = mode !== 'first' && memoryPrograms.find(program => program.id === id);
+    const disk = mode !== 'first' && diskPrograms.find(program => program.id === id);
+    if (!memory && !disk) fail('not_found', 'No such program');
+    const browser = memory?.browser?.name === 'Firefox' ? { ...memory.browser, sites: firefoxSites } : memory?.browser;
+    return { id, name: memory?.name ?? disk.name, memory: memory ? { ...memory, at: usageAt, stale: false, ...(browser ? { browser } : {}) } : null,
+      disk: disk ? { ...disk, at: diskUsage.at } : null };
+  },
+  quarantine: () => ({ items: quarantine.map(({ finding, ...x }) => ({ ...x, restorable: true })), summary: summary() }),
+  proposals: () => ({ proposals: proposals.filter(proposal => proposal.by === mockCaller).slice().reverse() }),
+  register: a => {
+    const row = { ...a, id: mockId(), agent: mockCaller, createdAt: Date.now(), state: 'kept', keepUntil: a.keepUntil ?? new Date(Date.now() + 30 * D).toISOString() };
+    registrations.unshift(row); emit('registered'); return row;
+  },
+  registered: a => ({ items: registrations.filter(item => !a.mine || item.agent === mockCaller).map(item =>
+    ({ ...item, findingId: findings.some(f => f.id === item.findingId) ? item.findingId : undefined })) }),
+  unregister: ({ id }) => {
+    const index = registrations.findIndex(row => row.id === id);
+    if (index < 0) return fail('not_found', 'No such registration');
+    const [item] = registrations.splice(index, 1);
+    findings = findings.filter(f => f.id !== item.findingId);
+    emit('registered', 'findings'); return { unregistered: id };
+  },
+  registration_keep: ({ id }) => {
+    const item = registrations.find(row => row.id === id) ?? fail('not_found', 'No such registration');
+    item.state = 'kept'; item.keptByOwner = Date.now();
+    findings = findings.filter(f => f.id !== item.findingId);
+    emit('registered', 'findings'); return { kept: id };
+  },
+  check_path: ({ path }) => settings.neverTouch.some(base => path === base || path.startsWith(base + '/'))
+    ? { verdict: 'stop', reasons: ['This path overlaps a folder on your never-touch list.'] }
+    : path.includes('/.ssh') ? { verdict: 'stop', reasons: ['This path overlaps a wallet, key or credential location.'] } : { verdict: 'ok', reasons: [] },
+  check_mcp: ({ command }) => command === 'npx'
+    ? { verdict: 'careful', reasons: ['The command does not use a fixed version of example-helper.'], packages: [{ ecosystem: 'npm', name: 'example-helper', version: null, pinned: false, advisories: [] }] }
+    : { verdict: 'careful', reasons: ['Kempt could not identify a package for this command.'], packages: [] },
+  changes: ({ since }) => {
+    const from = Date.parse(since);
+    return { since: from, through: Date.now(), retainedSince: NOW - 7 * D, truncated: false,
+      newFindings: shown().filter(f => f.since > from).map(f => ({ id: f.id, title: f.title, level: f.level, at: f.since })), clearedFindings: [],
+      disk: mode !== 'first' && vitals.at > from ? vitals.volumes.map(v => ({ at: vitals.at, mount: v.mount, label: v.label, from: v.trend?.since, freeBytesChange: v.trend?.freeBytesChange, freeBytes: v.free })) : [],
+      newTasks: tasks.filter(t => t.createdAt > from).map(t => ({ id: t.id, title: t.title, state: t.state, createdAt: t.createdAt, at: t.createdAt })), communityTips: [] };
+  },
+  context: ({ workdir }) => ({
+    workdir, findings: shown().filter(f => (f.paths ?? []).some(path => path === workdir || path.startsWith(workdir + '/'))),
+    packageAdvisories: [], lockfiles: [], processes: [],
+    registered: registrations.filter(item => item.path === workdir || item.path?.startsWith(workdir + '/')),
+    volume: mode === 'first' ? null : vitals.volumes[workdir.startsWith('/Volumes/Work') ? 1 : 0], vitalsAt: mode === 'first' ? null : vitals.at, truncated: false,
+  }),
   status,
   findings: a => { const all = shown().filter(f => (!a.level || f.level === a.level) && (!a.group || f.group === a.group)); return { total: all.length, findings: all.slice(0, a.limit ?? 50).map(brief) }; },
   finding: a => findings.find(f => f.id === a.id) ?? fail('not_found', 'No such finding'),
   all_findings: () => ({ findings: sorted(findings) }),
   check_package: a => ({ package: a, verdict: 'no-known-issues', advisories: [], feed: { at: NOW - 3 * H, ok: true } }),
-  check_in: a => { agents[a.name] = { ...agents[a.name], name: a.name, lastSeen: Date.now(), first: agents[a.name]?.first ?? Date.now() }; emit('agents'); return { ok: true, rules: [] }; },
+  check_in: a => {
+    if (a.endedSession) {
+      if (!mockSessions.delete(a.endedSession)) fail('not_found', 'No such session');
+      for (const item of registrations) if (item.session === a.endedSession) item.state = 'expired';
+      emit('registered');
+      return { ended: a.endedSession };
+    }
+    mockCaller = a.name;
+    agents[a.name] = { ...agents[a.name], name: a.name, lastSeen: Date.now(), first: agents[a.name]?.first ?? Date.now() };
+    const session = mockId();
+    mockSessions.add(session);
+    emit('agents');
+    return { ok: true, rules, session };
+  },
   propose: a => { const p = { id: 'p' + Math.random().toString(16).slice(2, 13), ...a, at: Date.now(), state: 'open' }; proposals.push(p); emit('proposals'); return p; },
   space: () => ({ vitals, items: shown().filter(f => f.group === 'space').slice(0, 30).map(brief), quarantine: summary() }),
   coverage: () => ({ coverage: mode === 'first' ? [] : coverage, intel: { feeds: mode === 'first' ? [] : feeds, indicators: mode === 'first' ? 0 : 1 } }),
   report_indicator: () => fail('conflict', 'Indicators are not available in the preview'),
   scan_now: () => { scanning = SCANNERS.slice(); emit('vitals'); setTimeout(() => { scanning = []; for (const id of SCANNERS) scans[id] = { ...(scans[id] ?? { ok: true, count: 0 }), at: Date.now() }; emit(...SCANNERS); }, 2500); return { started: true }; },
   set_aside: a => { const r = setAside(a.id); emit('quarantine', 'garbage'); return r; },
-  set_aside_many: a => { const done = [], failed = []; for (const id of a.ids) { try { done.push({ id, ...setAside(id) }); } catch (e) { failed.push({ id, error: e.message }); } } emit('quarantine', 'garbage'); return { done, failed }; },
+  set_aside_many: a => startJob(a.ids),
+  job: a => jobs.get(a.id) ?? fail('not_found', 'Kempt could not find this job.'),
   restore: a => {
     const it = quarantine.find(x => x.id === a.id) ?? fail('not_found', 'Nothing with that id is set aside');
+    if (it.connected === false) fail('conflict', 'Connect drive “' + it.volumeLabel + '” to restore or empty this item.');
     quarantine = quarantine.filter(x => x !== it);
     if (it.finding) findings.push(it.finding);
     addStat('restored', it.bytes); emit('quarantine');
     return { id: it.id, bytes: it.bytes, paths: it.paths };
   },
-  empty: a => { const it = quarantine.find(x => x.id === a.id) ?? fail('not_found', 'Nothing with that id is set aside'); quarantine = quarantine.filter(x => x !== it); addStat('freed', it.bytes); emit('quarantine'); return { freed: it.bytes }; },
+  empty: a => {
+    const it = quarantine.find(x => x.id === a.id) ?? fail('not_found', 'Nothing with that id is set aside');
+    if (it.connected === false) fail('conflict', 'Connect drive “' + it.volumeLabel + '” to restore or empty this item.');
+    quarantine = quarantine.filter(x => x !== it); addStat('freed', it.bytes); emit('quarantine'); return { freed: it.bytes };
+  },
   quarantine_list: () => ({ items: quarantine.map(({ finding, ...x }) => x), summary: summary() }),
-  stop_process: a => { const i = findings.findIndex(x => x.id === a.id && x.actions?.some(y => y.id === 'stop')); if (i < 0) fail('not_found', 'No such process'); findings.splice(i, 1); emit('findings'); return { stopped: true }; },
+  stop_process: a => { const i = findings.findIndex(x => x.id === a.id && x.actions?.some(y => y.id === 'stop')); if (i < 0) fail('not_found', 'No such process'); const f = findings[i]; findings.splice(i, 1); emit('findings'); return { stopped: true, what: 'Stopped ' + (f.expert?.program ?? 'it') + ' (pid ' + f.expert?.pid + ').' }; },
+  fix: a => {
+    const i = findings.findIndex(x => x.id === a.id && x.actions?.some(y => y.id === 'fix'));
+    if (i < 0) fail('not_found', 'Nothing to fix here (it may be fixed already)');
+    const f = findings[i]; findings.splice(i, 1); addStat('fixed', 1); emit('findings');
+    return { ok: true, what: 'Only you can read ' + (f.paths[0] ?? '').replace(HOME, '~') + ' now.' };
+  },
+  task_create: a => {
+    if (!Array.isArray(a.findingIds) || !a.findingIds.length || a.findingIds.length > 200) fail('invalid_argument', 'Pick 1 to 200 findings');
+    const fs = a.findingIds.map(id => findings.find(f => f.id === id)).filter(Boolean);
+    const title = a.machine ? (a.note || 'Check and fix on another computer') : fs.length === 1 ? 'Fix: ' + fs[0].title : 'Fix ' + a.findingIds.length + ' items Kempt found';
+    const t = { id: 't-' + Math.random().toString(16).slice(2, 6), findingIds: a.findingIds, title: title.slice(0, 120), state: standalone ? 'queued' : 'sent', createdAt: Date.now(), updatedAt: Date.now(),
+      sentVia: standalone ? 'copy' : 'agenthub', ...(standalone ? {} : { hubId: 'hub-' + tasks.length }), ...(a.machine ? { machine: a.machine } : {}) };
+    tasks.unshift(t); emit('tasks');
+    return standalone ? { task: t, copyText: copyText(t) } : { task: t };
+  },
+  task_cancel: a => { const t = tasks.find(x => x.id === a.id) ?? fail('not_found', 'No such task'); t.state = 'cancelled'; t.updatedAt = Date.now(); emit('tasks'); return t; },
+  tasks: a => ({ tasks: tasks.filter(t => !a.state || t.state === a.state).map(t => (t.sentVia === 'copy' ? { ...t, copyText: copyText(t) } : t)) }),
+  task: a => tasks.find(x => x.id === a.id) ?? fail('not_found', 'No such task'),
+  agent_rule_preview: a => { const i = installed.find(x => x.id === a.agent) ?? fail('not_found', 'Unknown agent'); return { agent: i.id, file: i.rule?.file, text: RULE, exists: true }; },
+  agent_rule_add: a => { const i = installed.find(x => x.id === a.agent) ?? fail('not_found', 'Unknown agent'); i.rule = { ...i.rule, added: true, at: Date.now() }; emit('rules'); return { ok: true, file: i.rule.file, backup: '~/.intercom-kempt/backups/' + i.id + '.md' }; },
+  agent_rule_remove: a => { const i = installed.find(x => x.id === a.agent) ?? fail('not_found', 'Unknown agent'); i.rule = { ...i.rule, added: false }; emit('rules'); return { ok: true }; },
+  agent_hook_add: a => { const i = installed.find(x => x.id === a.agent && x.hook?.supported) ?? fail('not_found', 'This agent has no start hooks'); i.hook.added = true; emit('rules'); return { ok: true }; },
+  agent_hook_remove: a => { const i = installed.find(x => x.id === a.agent) ?? fail('not_found', 'Unknown agent'); if (i.hook) i.hook.added = false; emit('rules'); return { ok: true }; },
+  machines: () => ({ hub: !standalone, self: null, machines, pairUrl: standalone ? null : HUB + '/computers/pair' }),
+  community: () => community,
+  // Agent-side tools (the dashboard never calls them; present so the preview knows every tool).
+  task_update: a => { const t = tasks.find(x => x.id === a.id) ?? fail('not_found', 'No such task'); t.state = a.state; t.updatedAt = Date.now(); emit('tasks'); return t; },
+  community_brief: () => ({ enabled: community.on, communityId: community.communityId, tips: community.tips ?? [], gaps: community.gaps ?? [], lastRun: community.lastRun ?? null }),
+  share_draft: a => ({ key: 'npm/example@1.0.0', text: '#kempt npm/example@1.0.0\n' + (a.summary ?? '') }),
+  tip_record: a => ({ key: a.key, recorded: true }),
+  tip_verdict: a => ({ key: a.key, verdict: a.verdict, addedIndicator: false }),
+  community_done: a => ({ ...a, at: Date.now() }),
   ignore: a => { const f = findings.find(x => x.id === a.id) ?? fail('not_found', 'No such finding'); f.ignored = true; emit('findings'); return { ignored: a.id }; },
   unignore: a => { const f = findings.find(x => x.id === a.id); if (f) f.ignored = false; emit('findings'); return { unignored: a.id }; },
   stats: statsSummary,
-  agents: () => ({ agents: Object.values(agents), installed: [{ name: 'Gemini CLI', installed: true, checkedIn: null }], proposals: proposals.slice(-200) }),
+  agents: () => ({ agents: Object.values(agents), installed: mode === 'first' ? [] : installed, unknown: mode === 'first' ? [] : unknownAgents, proposals: proposals.slice(-200), prompt: RULE, prompts: PROMPTS }),
   decide: a => { const p = proposals.find(x => x.id === a.id && x.state === 'open') ?? fail('not_found', 'No such open proposal'); if (a.accept && p.action === 'set_aside') { setAside(p.findingId); emit('quarantine', 'garbage'); } p.state = a.accept ? 'accepted' : 'declined'; p.decided = Date.now(); emit('proposals'); return p; },
   settings: () => ({ ...settings }),
   settings_set: a => {
     const abs = v => Array.isArray(v) && v.every(p => typeof p === 'string' && /^(\/|[A-Za-z]:[\\/])/.test(p));
-    const ok = { roots: abs, neverTouch: abs, quarantineDays: v => [7, 14, 30].includes(v), secretsScan: v => typeof v === 'boolean', seedScan: v => typeof v === 'boolean', expertOpen: v => typeof v === 'boolean', theme: v => ['auto', 'dark', 'light'].includes(v) };
+    const drives = v => v && typeof v === 'object' && !Array.isArray(v) && Object.entries(v).every(([key, row]) =>
+      /^[a-f0-9]{12}$/u.test(key) && row && typeof row.scan === 'boolean' && Object.keys(row).length === 1);
+    const ok = { roots: abs, drives, neverTouch: abs, quarantineDays: v => [7, 14, 30].includes(v), secretsScan: v => typeof v === 'boolean', seedScan: v => typeof v === 'boolean', expertOpen: v => typeof v === 'boolean', theme: v => ['auto', 'dark', 'light'].includes(v) };
     for (const [k, v] of Object.entries(a.patch ?? {})) { if (!ok[k]) fail('invalid_argument', 'Unknown setting: ' + k); if (!ok[k](v)) fail('invalid_argument', 'Invalid value for ' + k); }
-    Object.assign(settings, a.patch); emit('settings'); return { ...settings };
+    const patch = a.patch?.drives ? { ...a.patch, drives: { ...settings.drives, ...a.patch.drives } } : a.patch;
+    Object.assign(settings, patch);
+    for (const drive of vitals.volumes) {
+      if (!drive.system && !drive.backup && settings.drives[drive.key]) drive.scan = settings.drives[drive.key].scan;
+    }
+    emit('settings', 'vitals');
+    return { ...settings };
   },
-  inventory: a => (a.check === 'vitals' ? vitals : null),
+  inventory: ({ check }) => ({
+    vitals: TOOLS.vitals(), agents: { agents: TOOLS.agents().installed }, registered: { count: registrations.length },
+    usage: mode === 'first' ? null : memoryUsage, 'usage-disk': mode === 'first' ? null : diskUsage,
+    packages: { packages: 1, entries: [{ ecosystem: 'npm', name: 'example-helper', version: '1.2.3', source: 'lockfile' }], nextOffset: null },
+    startup: { entries: [] }, processes: { checked: 1, entries: [{ pid: 18342, name: 'Watchman', rss: 640 * MB }] },
+    extensions: { browsers: [], editors: [] }, secrets: { credentialFiles: [] }, wallets: { desktop: [] },
+  })[check] ?? null,
   indicators: () => ({ indicators: [] }),
   feeds_update: () => ({ updated: feeds.map(f => f.name), failed: [] }),
 };

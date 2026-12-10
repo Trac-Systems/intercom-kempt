@@ -1,8 +1,9 @@
 // Editor and browser extensions: what is installed where, wallet look-alikes, sideloaded extensions with wide access.
 // Reads manifests and profile preference files only. Never reads extension storage (wallet vaults live there).
-import { join, basename } from 'node:path';
+import { join, basename, isAbsolute, win32 } from 'node:path';
 import { readdir, lstat } from 'node:fs/promises';
 import { findingId } from '../findings.js';
+import { bytesLabel, dateLabel, pathLabel } from '../finding-text.js';
 import { WALLET_EXTENSIONS } from '../wallet-ids.js';
 
 export function chromiumRoots(p) {
@@ -115,6 +116,7 @@ async function describe(ctx, id, dir, manifest, pref) {
     disabled: pref ? (pref.state === 0 || (Array.isArray(pref.disable_reasons) ? pref.disable_reasons.length > 0 : !!pref.disable_reasons)) : false,
     sideloaded: location === 4 || location === 3 || (pref && pref.from_webstore === false && location !== 5 && location !== 10 && location !== 1),
     unpacked: location === 4, policy: location === 5 || location === 10, dir,
+    manifestPath: join(dir, 'manifest.json'),
   };
 }
 
@@ -140,7 +142,9 @@ async function firefoxExtensions(ctx, root) {
       const hosts = [...(a.userPermissions?.origins ?? [])];
       out.push({ profile: pr.Name ?? basename(dir), id: String(a.id).slice(0, 120), version: String(a.version ?? '').slice(0, 40), name: String(a.defaultLocale?.name ?? a.id).slice(0, 120),
         wideAccess: hosts.some(h => WIDE.test(h)), risky: perms.filter(p => RISKY_PERMS.includes(p)), disabled: a.active === false || a.userDisabled === true,
-        sideloaded: ['app-system-share', 'app-system-local', 'app-global', 'app-temporary'].includes(a.location) || (typeof a.signedState === 'number' && a.signedState <= 0) || a.temporarilyInstalled === true, unpacked: a.temporarilyInstalled === true, dir });
+        sideloaded: ['app-system-share', 'app-system-local', 'app-global', 'app-temporary'].includes(a.location) || (typeof a.signedState === 'number' && a.signedState <= 0) || a.temporarilyInstalled === true, unpacked: a.temporarilyInstalled === true,
+        dir: typeof a.path === 'string' && (isAbsolute(a.path) || (ctx.platform.os === 'win32' && win32.isAbsolute(a.path))) ? a.path : dir,
+        installedAt: Number(a.installDate), updatedAt: Number(a.updateDate) });
     }
   }
   return out;
@@ -158,6 +162,8 @@ async function editorExtensions(ctx, root) {
     const m = meta.get(id);
     out.push({ id, version: String(pkg.version ?? '').slice(0, 40), name: String(pkg.displayName ?? pkg.name).slice(0, 120), dir: join(root, e.name),
       source: m?.metadata?.source ?? (m?.metadata?.id ? 'gallery' : m ? 'unknown' : 'not-in-index'), sideloaded: m?.metadata?.source === 'vsix' || (m && !m.metadata?.id && m.metadata?.source !== 'gallery'),
+      manifestPath: join(root, e.name, 'package.json'),
+      installedAt: m?.metadata?.installedTimestamp,
       main: typeof pkg.main === 'string', activation: Array.isArray(pkg.activationEvents) && pkg.activationEvents.includes('*') ? 'always' : undefined });
   }
   // keep the newest version per id
@@ -175,6 +181,15 @@ async function jetbrains(ctx, p) {
     for (const pl of await list(plugins)) if (pl.isDirectory() && !pl.name.startsWith('.')) out.push({ ide: prod.name, plugin: pl.name });
   }
   return out.slice(0, 2000);
+}
+
+async function extensionFacts(ctx, x) {
+  const st = await lstat(x.manifestPath ?? x.dir).catch(() => null);
+  const installed = dateLabel(x.installedAt);
+  const changed = dateLabel(x.updatedAt || st?.mtimeMs);
+  return [x.id + (x.version ? ' · version ' + x.version : ''), pathLabel(x.dir, ctx.platform.home),
+    installed && 'installed ' + installed, changed && 'changed ' + changed,
+    st?.isFile() && bytesLabel(st.size) + (x.manifestPath ? ' settings file' : '')].filter(Boolean).join(' · ') + '. ';
 }
 
 export default {
@@ -209,21 +224,22 @@ export default {
       const where = `${x.browser}${x.profile && x.profile !== '*' ? ' (' + x.profile + ')' : ''}`;
       const look = walletLookalike(x.name, x.id);
       if (look?.official) walletProfiles.add(x.browser + '\0' + x.profile);
+      const hits = intelHit(x.eco, x.id, x.version);
+      const facts = look && !look.official || hits.length ? await extensionFacts(ctx, x) : '';
       if (look && !look.official && x.unpacked) {
         findings.push({ id: findingId('extensions', 'wallet-extension', x.browser + x.profile + x.id), kind: 'wallet-extension', level: 'info',
-          title: `${where}: a copy of ${look.wallet} loaded from a folder`, detail: 'Someone loaded this wallet from a folder on this machine, as developers do. Use it only if you built or checked that folder yourself.',
+          title: `“${x.name}” in ${where} was loaded from a folder`, detail: facts + 'Review who made this copy before using it.',
           expert: { browser: x.browser, profile: x.profile, id: x.id, version: x.version, folder: x.dir }, paths: [x.dir] });
       } else if (look && !look.official) {
-        findings.push({ id: findingId('extensions', 'wallet-extension', x.browser + x.profile + x.id), kind: 'wallet-extension', level: x.disabled ? 'warn' : 'alarm',
-          title: `“${x.name}” in ${where} is not the official ${look.wallet}`, detail: `Its store ID does not match the real ${look.wallet}. Fake wallet extensions steal recovery phrases. Do not type a recovery phrase into it.`,
+        findings.push({ id: findingId('extensions', 'wallet-extension', x.browser + x.profile + x.id), kind: 'wallet-extension', level: 'warn',
+          title: `“${x.name}” in ${where} is not the official ${look.wallet}`, detail: facts + `Its store ID differs from the official ${look.wallet}. Removing it stops it from running in this browser.`,
           expert: { browser: x.browser, profile: x.profile, id: x.id, version: x.version, expected: WALLET_EXTENSIONS.find(w => w.name === look.wallet)?.ids, unpacked: x.unpacked },
           paths: [x.dir], fix: `Remove it in ${x.browser} → Extensions. If you ever entered a recovery phrase into it, move your funds to a new wallet from a clean device.` });
       }
-      const hits = intelHit(x.eco, x.id, x.version);
       if (hits.length) {
-        findings.push({ id: findingId('extensions', 'indicator', x.browser + x.profile + x.id + x.version), kind: 'indicator', level: x.disabled ? 'warn' : 'alarm',
-          title: `${x.browser} extension “${x.name}” is on a list of harmful extensions`, detail: 'A published report names this extension and version. Remove it and change passwords you used in this browser since it was installed.',
-          expert: { id: x.id, version: x.version, reports: hits.map(h => ({ id: h.id, url: h.url, summary: h.summary })) }, paths: [x.dir], fix: `Remove it in ${x.browser} → Extensions.` });
+        findings.push({ id: findingId('extensions', 'indicator', x.browser + x.profile + x.id + x.version), kind: 'indicator', level: 'warn',
+          title: `${where} extension “${x.name}” appears in a safety report`, detail: facts + 'Review the report before deciding whether to remove it.',
+          expert: { browser: x.browser, profile: x.profile, id: x.id, version: x.version, reports: hits.map(h => ({ id: h.id, url: h.url, summary: h.summary })) }, paths: [x.dir], fix: `Remove it in ${x.browser} → Extensions.` });
       }
     }
     for (const x of browserExts) {
@@ -231,7 +247,9 @@ export default {
       if (walletLookalike(x.name, x.id)) continue; // already reported above
       const nearWallet = walletProfiles.has(x.browser + '\0' + x.profile);
       findings.push({ id: findingId('extensions', 'extension', x.browser + x.profile + x.id), kind: 'extension', level: nearWallet ? 'warn' : 'info',
-        title: `${x.browser}: “${x.name}” was not installed from the store and can read every site`, detail: nearWallet ? 'It sits in the same browser profile as a wallet, where it could read what the wallet pages show.' : 'Extensions from outside the store get no store review. Keep it only if you know where it came from.',
+        title: `${x.browser}: “${x.name}” was loaded from outside the store`, detail: (await extensionFacts(ctx, x)) +
+          (x.wideAccess ? 'It can access every site. ' : 'It asks for access to sensitive browser features. ') +
+          (nearWallet ? 'It shares this profile with a wallet.' : 'Removing it takes away that access.'),
         expert: { browser: x.browser, profile: x.profile, id: x.id, version: x.version, permissions: x.risky, wideAccess: x.wideAccess, unpacked: x.unpacked, folder: x.dir }, paths: [x.dir],
         fix: nearWallet ? 'Move the wallet to its own browser profile, or remove this extension.' : undefined });
     }
@@ -244,9 +262,9 @@ export default {
       for (const x of exts) {
         const hits = intelHit('VSCode', x.id, x.version);
         if (hits.length) {
-          findings.push({ id: findingId('extensions', 'indicator', ed.name + x.id + x.version), kind: 'indicator', level: 'alarm',
-            title: `${ed.name} extension “${x.name}” is on a list of harmful extensions`, detail: 'A published report names this extension and version. Remove it, then check for unknown startup items and replace keys this editor could read.',
-            expert: { id: x.id, version: x.version, reports: hits.map(h => ({ id: h.id, url: h.url, summary: h.summary })) }, paths: [x.dir], fix: `Uninstall ${x.id} in ${ed.name}.` });
+          findings.push({ id: findingId('extensions', 'indicator', ed.name + x.id + x.version), kind: 'indicator', level: 'warn',
+            title: `${ed.name} extension “${x.name}” appears in a safety report`, detail: (await extensionFacts(ctx, x)) + 'Review the report before deciding whether to remove it.',
+            expert: { editor: ed.name, id: x.id, version: x.version, reports: hits.map(h => ({ id: h.id, url: h.url, summary: h.summary })) }, paths: [x.dir], fix: `Uninstall ${x.id} in ${ed.name}.` });
         }
       }
     }

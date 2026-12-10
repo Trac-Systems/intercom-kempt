@@ -4,6 +4,7 @@ import { ago, count, plural, size } from '../lib/fmt.js';
 import { pill, tipDot } from '../lib/ui.js';
 import { data, watch, machine } from '../app.js';
 import { loading, sectionHead } from './common.js';
+import { gapsCard } from './community.js';
 
 const CHECKS = [
   ['vitals', 'Disk and memory', 'disk'], ['garbage', 'Space', 'broom'], ['processes', 'Running programs', 'pulse'],
@@ -18,7 +19,7 @@ const isGap = r => r.state === 'skipped' || r.state === 'no-access' || r.state =
 
 export function render(main) {
   const paint = () => mount(main, view());
-  const off = watch(['coverage', 'status'], paint);
+  const off = watch(['coverage', 'status', 'community'], paint);
   paint();
   return off;
 }
@@ -33,6 +34,7 @@ function view() {
   const m = machine();
   const feeds = Array.isArray(c.intel?.feeds) ? c.intel.feeds : [];
   const checked = rows.filter(r => r.state === 'ok').length;
+  const asked = data.community?.on && Array.isArray(data.community.gaps) ? data.community.gaps.filter(g => g && g.gap) : [];
 
   return h('div.k-stack',
     h('div.k-pagehead', h('h2', 'What Kempt checked on this ' + m.noun),
@@ -43,6 +45,7 @@ function view() {
         h('span.k-gicon', icon(iconFor(r.scanner))),
         h('div.k-t', h('b', r.area || r.scanner), h('small', r.note || r.source || '')),
         stateTag(r.state)))) : null,
+    asked.length ? gapsCard(asked) : null,
     h('section.k-grid2.k-covgrid', CHECKS.map(([id, title, ic]) => {
       const run = scans[id];
       const mine = rows.filter(r => r.scanner === id);

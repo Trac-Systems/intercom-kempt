@@ -82,6 +82,7 @@ const P = {
   disk: [['path', 'M3 13h18'], ['path', 'M5.5 5h13L21 13v5a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-5z'], ['path', 'M7 16h.01M10 16h.01']],
   chip: [['rect', { x: 6, y: 6, width: 12, height: 12, rx: 1.5 }], ['path', 'M9 2.5V6M15 2.5V6M9 18v3.5M15 18v3.5M2.5 9H6M2.5 15H6M18 9h3.5M18 15h3.5']],
   right: [['path', 'm9 6 6 6-6 6']],
+  left: [['path', 'm15 6-6 6 6 6']],
   down: [['path', 'm6 9 6 6 6-6']],
   up: [['path', 'm6 15 6-6 6 6']],
   ext: [['path', 'M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5']],
@@ -111,6 +112,8 @@ const P = {
   startup: [['path', 'M12 3v9'], ['path', 'M6.3 6.8a8 8 0 1 0 11.4 0']],
   puzzle: [['path', 'M10 3.5a2 2 0 0 1 4 0V5h4a1 1 0 0 1 1 1v4h-1.5a2 2 0 0 0 0 4H19v4a1 1 0 0 1-1 1h-4v-1.5a2 2 0 0 0-4 0V19H6a1 1 0 0 1-1-1v-4h1.5a2 2 0 0 0 0-4H5V6a1 1 0 0 1 1-1h4z']],
   wallet: [['path', 'M3 7h15a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7zm0 0V6a2 2 0 0 1 2-2h11M16 13.5h.01']],
+  gauge: [['path', 'M4.5 18a8.5 8.5 0 1 1 15 0'], ['path', 'm12 13.5 4-4.5'], ['circle', { cx: 12, cy: 14, r: 1.3 }]],
+  usb: [['rect', { x: 7, y: 9, width: 10, height: 12, rx: 1.5 }], ['path', 'M9 9V3.5h6V9M10.5 6h.01M13.5 6h.01']],
   radar: [['circle', { cx: 12, cy: 12, r: 9 }], ['circle', { cx: 12, cy: 12, r: 4.5 }], ['path', 'M12 12l6-6']],
 };
 

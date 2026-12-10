@@ -35,6 +35,7 @@ function clean(input) {
 }
 
 const keyOf = ({ ecosystem, name, source }) => JSON.stringify([ecosystem, name, source]);
+export const indicatorId = indicator => 'indicator-' + createHash('sha256').update(keyOf(indicator)).digest('hex').slice(0, 24);
 const clone = indicator => ({ ...indicator, versions: [...indicator.versions] });
 
 export function createIndicators(file, log) {
@@ -96,8 +97,8 @@ export function createIndicators(file, log) {
       return [...(packages.get(JSON.stringify([ecosystem, name])) ?? [])]
         .map(key => ({ key, indicator: table.get(key) }))
         .filter(({ indicator }) => version == null || indicator.versions.includes(version))
-        .map(({ key, indicator }) => ({
-          id: 'indicator-' + createHash('sha256').update(key).digest('hex').slice(0, 24),
+        .map(({ indicator }) => ({
+          id: indicatorId(indicator),
           aliases: [], summary: indicator.note.replace(/\s+/gu, ' ').trim().slice(0, 200),
           severity: 'unknown', malicious: false, withdrawn: false,
           fixed: [], url: indicator.source, source: 'indicator',

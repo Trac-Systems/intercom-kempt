@@ -1,10 +1,11 @@
 // Scanner registry and runner. Each scanner follows the contract in docs/ARCHITECTURE.md.
 import { normalise } from '../findings.js';
+import { findingHelp } from '../finding-help.js';
 import { run } from '../platform.js';
-import { walk, du, readText, readJson } from '../walk.js';
+import { walk, du, readBytes, readText, readJson } from '../walk.js';
 
 /** Scanner module names in src/scan/. Missing modules are skipped (shown as coverage gaps) so parts can land separately. */
-export const SCANNERS = ['vitals', 'garbage', 'processes', 'packages', 'agents', 'extensions', 'startup', 'secrets', 'wallets'];
+export const SCANNERS = ['vitals', 'usage', 'garbage', 'processes', 'registered', 'packages', 'agents', 'extensions', 'startup', 'secrets', 'wallets', 'usage-disk'];
 
 export async function loadScanners(names = SCANNERS) {
   const out = [];
@@ -20,13 +21,13 @@ export async function loadScanners(names = SCANNERS) {
   return out;
 }
 
-export function makeContext({ platform, settings, intel, signal, history, log = () => {} }) {
+export function makeContext({ platform, settings, intel, signal, history, runCommand = run, log = () => {} }) {
   return {
     platform, settings, intel, signal, log, history,
-    run: (cmd, args, opts) => run(cmd, args, { signal, ...opts }),
+    run: (cmd, args, opts) => runCommand(cmd, args, { signal, ...opts }),
     walk: (root, visit, opts) => walk(root, visit, { signal, ...opts }),
     du: (path, opts) => du(path, { signal, ...opts }),
-    readText, readJson,
+    readBytes, readText, readJson,
   };
 }
 
@@ -35,10 +36,18 @@ export async function runScanner(scanner, ctx) {
   const started = Date.now();
   try {
     const r = (await scanner.run(ctx)) ?? {};
-    const findings = (r.findings ?? []).map(f => normalise(f, scanner.id));
+    const findings = (r.findings ?? []).map(f => {
+      const finding = normalise(f, scanner.id);
+      if (finding.fix) {
+        finding.expert = { ...finding.expert, remediation: finding.fix };
+        finding.fix = '';
+      }
+      return { ...finding, howTo: findingHelp(finding, ctx.platform?.os) };
+    });
     const seen = new Set();
     const unique = findings.filter(f => !seen.has(f.id) && seen.add(f.id));
-    return { id: scanner.id, ok: true, ms: Date.now() - started, findings: unique, inventory: r.inventory ?? null, coverage: r.coverage ?? [] };
+    return { id: scanner.id, ok: true, ms: Date.now() - started, findings: unique, inventory: r.inventory ?? null, coverage: r.coverage ?? [],
+      ephemeral: r.ephemeral };
   } catch (error) {
     ctx.log(`scanner ${scanner.id} failed: ${error.stack ?? error.message}`);
     return { id: scanner.id, ok: false, ms: Date.now() - started, error: String(error.message ?? error).slice(0, 300), findings: null, inventory: null,

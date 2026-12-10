@@ -3,6 +3,7 @@
 import { join, basename, isAbsolute } from 'node:path';
 import { readdir, lstat, readFile } from 'node:fs/promises';
 import { findingId } from '../findings.js';
+import { bytesLabel, dateLabel, pathLabel } from '../finding-text.js';
 import { parsePlist } from '../plist.js';
 import { redactArgs } from '../secretlike.js';
 
@@ -85,7 +86,7 @@ async function linuxEntries(ctx) {
     for (const [i, line] of cron.stdout.split('\n').entries()) {
       if (!line.trim() || line.trim().startsWith('#') || /^\w+=/u.test(line.trim())) continue;
       const parts = line.trim().startsWith('@') ? line.trim().split(/\s+/u).slice(1) : line.trim().split(/\s+/u).slice(5);
-      out.push({ source: 'cron', scope: 'user', file: 'crontab line ' + (i + 1), label: parts.join(' ').slice(0, 80), program: parts[0] ?? '', args: parts.slice(1) });
+      out.push({ source: 'cron', scope: 'user', file: 'crontab line ' + (i + 1), label: basename(parts[0] ?? '') || 'Line ' + (i + 1), program: parts[0] ?? '', args: parts.slice(1) });
     }
   }
   return out;
@@ -152,7 +153,8 @@ async function windowsEntries(ctx) {
       const run = r[col('Task To Run')] ?? '';
       if (!run || /^COM handler$/iu.test(run)) continue;
       const { program, args } = splitWinCommand(run);
-      out.push({ source: 'Scheduled task', scope: r[col('Run As User')] ?? '', file: name, label: name.replace(/^\\/u, ''), program, args, disabled: /disabled/iu.test(r[col('Scheduled Task State')] ?? '') });
+      const lastRun = Date.parse(r[col('Last Run Time')]);
+      out.push({ source: 'Scheduled task', scope: r[col('Run As User')] ?? '', file: name, label: name.replace(/^\\/u, ''), program, args, lastRun, disabled: /disabled/iu.test(r[col('Scheduled Task State')] ?? '') });
     }
   } else out.push({ gap: 'Scheduled tasks could not be listed' });
   return out;
@@ -180,24 +182,31 @@ export default {
     for (const e of entries) {
       if (e.disabled) continue;
       const problems = await judge(e);
+      if (!problems.length) continue;
       const key = e.source + e.file + e.label;
-      const expert = { source: e.source, scope: e.scope, file: e.file, label: e.label, program: e.program, args: redactArgs(e.args), problems };
+      const stat_ = isAbsolute(e.file) ? await stat(e.file) : null;
+      const program = redactArgs([e.program])[0];
+      const facts = [pathLabel(program, ctx.platform.home), pathLabel(e.file, ctx.platform.home),
+        e.mtime && 'changed ' + dateLabel(e.mtime), e.lastRun > 0 && 'last ran ' + dateLabel(e.lastRun), stat_?.isFile() && bytesLabel(stat_.size)].filter(Boolean);
+      const location = [...new Set(facts)].join(' · ') + '. ';
+      const expert = { source: e.source, scope: e.scope, file: e.file, label: e.label, program,
+        args: redactArgs(e.args), problems, modifiedAt: e.mtime, size: stat_?.size };
       const fix = SOURCE_FIX[e.source]?.(e);
       if (problems.includes('fetch-run')) {
         findings.push({ id: findingId('startup', 'startup', key + 'fetch'), kind: 'startup', level: 'warn', title: `“${e.label}” downloads and runs code at every start`,
-          detail: 'Malware often hides this way. If you did not set this up yourself, remove it and check the machine.', expert, paths: [e.file], fix });
+          detail: location + 'Turn it off if you did not set it up.', expert, paths: [e.file], fix });
       } else if (problems.includes('temp-path')) {
         findings.push({ id: findingId('startup', 'startup', key + 'temp'), kind: 'startup', level: 'warn', title: `“${e.label}” starts a program from a temporary folder`,
-          detail: 'Real apps start from where they are installed. A start item in a download or temp folder is a common sign of unwanted software.', expert, paths: [e.file], fix });
+          detail: location + 'Turn it off if you do not recognise the program.', expert, paths: [e.file], fix });
       } else if (problems.includes('missing')) {
         findings.push({ id: findingId('startup', 'startup', key + 'missing'), kind: 'startup', level: 'info', title: `“${e.label}” starts a program that no longer exists`,
-          detail: 'A leftover from software that was removed. It does nothing but can be cleaned up.', expert, paths: [e.file], fix });
+          detail: location + 'Turning it off removes the attempt to start it.', expert, paths: [e.file], fix });
       } else if (problems.includes('dev-tool')) {
         findings.push({ id: findingId('startup', 'startup', key + 'dev'), kind: 'startup', level: 'info', title: `“${e.label}” starts a script at login`,
-          detail: 'Often a helper an agent or a project set up. Keep it if you still use it.', expert, paths: [e.file], fix });
+          detail: location + 'Turning it off keeps the script from running at login.', expert, paths: [e.file], fix });
       } else if (problems.includes('new')) {
         findings.push({ id: findingId('startup', 'startup', key + 'new'), kind: 'startup', level: 'info', title: `New startup item: “${e.label}”`,
-          detail: 'Added in the last 7 days. Fine if you installed something that needs it.', expert, paths: [e.file] });
+          detail: location + 'Review it if you did not install it.', expert, paths: [e.file] });
       }
     }
     const coverage = [{ area: 'startup', source: os === 'darwin' ? 'Launch agents' : os === 'win32' ? 'Run keys, Startup folder, scheduled tasks' : 'Autostart, systemd user units, cron', state: 'ok', note: entries.length + ' items' },

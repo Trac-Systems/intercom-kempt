@@ -53,16 +53,39 @@ export function entropy(s) {
   return e;
 }
 
-/** Make a command line safe to show: redact values after secret-looking flags and any known-format secret. */
-export function redactArgs(args) {
+/** Redact credential-shaped arguments, secret options, and embedded URL logins. */
+export function redactArgs(args, { flattened = false } = {}) {
   const out = [];
-  let hide = false;
-  for (const a of (args ?? []).slice(0, 40).map(String)) {
-    if (hide) { out.push('[hidden]'); hide = false; continue; }
-    const eq = /^(--?[A-Za-z0-9_-]+)=(.*)$/u.exec(a);
-    if (eq && SECRET_NAME.test(eq[1].replace(/^-+/u, ''))) { out.push(eq[1] + '=[hidden]'); continue; }
-    if (/^--?[A-Za-z0-9_-]+$/u.test(a) && SECRET_NAME.test(a.replace(/^-+/u, ''))) { out.push(a); hide = true; continue; }
-    out.push(findSecrets(a, { max: 1 }).length || (a.length >= 32 && /^[A-Za-z0-9_\-+/=]+$/u.test(a) && entropy(a) > 4) ? '[hidden]' : a.slice(0, 200));
+  let hideNext = false, hideRemainder = false;
+  for (const raw of (args ?? []).slice(0, 40).map(String)) {
+    const quoted = (raw.startsWith('"') && raw.endsWith('"')) || (raw.startsWith("'") && raw.endsWith("'"));
+    const a = quoted ? raw.slice(1, -1) : raw;
+    const eq = /^((?:--?)?[A-Za-z_][A-Za-z0-9_-]*)=(.*)$/su.exec(a);
+    const option = /^--?[A-Za-z][A-Za-z0-9_-]*(?:=|$)/u.test(a);
+    if (hideNext || (hideRemainder && !option)) {
+      out.push('[hidden]');
+      hideNext = false;
+      hideRemainder = flattened && !quoted;
+      continue;
+    }
+    hideRemainder = false;
+    if (eq && SECRET_NAME.test(eq[1].replace(/^-+/u, ''))) {
+      out.push(eq[1] + '=[hidden]');
+      hideRemainder = flattened && !/^["']/u.test(eq[2]) && !quoted;
+      continue;
+    }
+    if (option && !eq && SECRET_NAME.test(a.replace(/^-+/u, ''))) { out.push(a); hideNext = true; continue; }
+    const header = /^(authorization|proxy-authorization|cookie|set-cookie|x-api-key):/iu.exec(a);
+    if (header || /^(bearer|basic)$/iu.test(a)) {
+      out.push(header ? header[0] + ' [hidden]' : '[hidden]');
+      hideNext = !quoted;
+      continue;
+    }
+    const url = a.replace(/(https?:\/\/)[^/\s@]+@/giu, '$1[hidden]@')
+      .replace(/([?&])([A-Za-z_][A-Za-z0-9_-]*)=[^&#]*/gu, (pair, sep, key) =>
+        SECRET_NAME.test(key) ? sep + key + '=[hidden]' : pair);
+    const secret = findSecrets(a, { max: 1 }).length || (!a.startsWith('/') && a.length >= 32 && /^[A-Za-z0-9_\-+/=]+$/u.test(a) && entropy(a) > 4);
+    out.push(secret ? '[hidden]' : url.replace(/[\x00-\x1f\x7f]/gu, '').slice(0, 200));
   }
   return out;
 }

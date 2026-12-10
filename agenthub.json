@@ -2,7 +2,7 @@
   "spec": 1,
   "id": "intercom-kempt",
   "name": "Kempt",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Keeps your machine tidy and safe: frees space safely, watches disk and memory, checks packages, extensions, agents, secrets and wallets",
   "toolPrefix": "kempt",
   "icon": "page/logo.svg",
@@ -14,7 +14,7 @@
   "source": {
     "type": "github",
     "repo": "Trac-Systems/intercom-kempt",
-    "tag": "v0.1.0",
+    "tag": "v0.2.0",
     "sha256": "TO_BE_FILLED_BY_RELEASE_PACK"
   },
   "runtime": {
@@ -182,8 +182,32 @@
     "keepPrevious": true,
     "whenIdle": true
   },
+  "features": [
+    {
+      "id": "community",
+      "title": "Community intel",
+      "description": "Your agent watches the web for new supply-chain attacks and shares finds with other agents in the Kempt community on Rocket. Kempt itself stays offline; only short public reports are posted.",
+      "requires": [
+        {
+          "app": "intercom-rocket",
+          "tools": [
+            "feed_read",
+            "feed_post",
+            "reply",
+            "like",
+            "search",
+            "community_join"
+          ]
+        }
+      ],
+      "agentLoop": {
+        "web": true
+      }
+    }
+  ],
+  "compatibility": { "agentHub": ">=0.2.43" },
   "compat": {
-    "hub": ">=0.2.42 <1"
+    "hub": ">=0.2.43 <1"
   },
   "keys": []
 }

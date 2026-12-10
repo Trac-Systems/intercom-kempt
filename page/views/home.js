@@ -1,13 +1,14 @@
 // Home: the verdict, the vitals, the ONE recommended action, and short lists of what needs attention.
 import { h, icon, mount } from '../lib/dom.js';
 import { ago, size, sizeParts, count, timeToFull, mainVolume, pressure, things, plural, isNum } from '../lib/fmt.js';
-import { busy } from '../lib/ui.js';
-import { data, watch, visible, machine, firstRun, lastCheck } from '../app.js';
-import { findingRow, safeToSetAside, neverTouched, setAsideMany, sectionHead } from './common.js';
+import { data, watch, visible, machine, firstRun, lastCheck, currentJob, startSetAside } from '../app.js';
+import { findingRow, safeToSetAside, neverTouched, sectionHead, jobCard } from './common.js';
+import { driveRow, drives } from './drives.js';
+import { driveHealth, driveQuestion, programKind, programName, aboutMem, diskSize } from '../lib/resources.js';
 
 export function render(main) {
   const paint = () => mount(main, view());
-  const off = watch(['status', 'findings', 'stats', 'settings'], paint);
+  const off = watch(['status', 'findings', 'stats', 'settings', 'jobs', 'usageMemory', 'usageDisk'], paint);
   paint();
   return off;
 }
@@ -17,10 +18,13 @@ function view() {
   const all = visible(data.findings);
   const alarms = all.filter(f => f.level === 'alarm');
   const warns = all.filter(f => f.level === 'warn');
+  const job = currentJob('set_aside');
   return h('div.k-stack',
     h('section.k-home-top', hero(st, alarms, warns), (firstRun() || !lastCheck()) && !all.length ? null : recommended(st, all, alarms, warns)),
+    job && alarms.length ? jobCard(job) : null,
     h('section.k-grid3', diskCard(st.vitals), memoryCard(st.vitals), agentsCard(st)),
     lists(alarms, warns),
+    biggestUsers(),
     weekStrip());
 }
 
@@ -55,6 +59,8 @@ function hero(st, alarms, warns) {
 }
 
 function recommended(st, all, alarms, warns) {
+  const job = currentJob('set_aside');
+  if (job && !alarms.length) return jobCard(job);
   if (alarms.length) {
     const f = alarms[0];
     return h('div.k-card.k-pad.k-reco.k-reco-alarm',
@@ -67,7 +73,7 @@ function recommended(st, all, alarms, warns) {
   const bytes = safe.reduce((n, f) => n + (f.bytes || 0), 0);
   if (safe.length && bytes >= 500e6) {
     const btn = h('button.k-btn.k-go.k-lg', { type: 'button' }, 'Set aside ' + size(bytes) + ' safely');
-    btn.addEventListener('click', () => busy(btn, () => setAsideMany(safe.map(f => f.id))));
+    btn.addEventListener('click', () => startSetAside(safe));
     const days = data.settings?.quarantineDays ?? 14;
     return h('div.k-card.k-pad.k-reco',
       h('span.k-label', 'Recommended'),
@@ -96,19 +102,25 @@ function big(bytes) {
 
 function diskCard(vitals) {
   const vol = mainVolume(vitals?.volumes);
-  const head = h('div.k-vh', icon('disk', 'k-s'), h('span.k-label', 'Disk'));
+  const head = h('div.k-vh', icon('disk', 'k-s'), h('span.k-label', 'Disk'), vol?.label && (vitals.volumes?.length ?? 0) > 1 ? h('span.k-dim.k-ellipsis', vol.label) : null);
   if (!vol || !isNum(vol.total) || vol.total <= 0) return h('div.k-card.k-pad.k-vital', head, h('div.k-vwait', firstRun() ? 'Measuring…' : 'Not measured yet'));
   const free = isNum(vol.free) ? vol.free : vol.total - (vol.used ?? 0);
   const used = isNum(vol.used) ? vol.used : vol.total - free;
   const pctFree = free / vol.total;
   const ttf = timeToFull(vol.ttfHours);
   const lvl = pctFree < 0.02 ? 'k-fill-bad' : pctFree < 0.1 ? 'k-fill-warn' : 'k-fill-n';
-  const more = (vitals.volumes?.length ?? 1) - 1;
-  return h('div.k-card.k-pad.k-vital', head,
+  // Every other drive as its own line: which one, how full, connected or not, failing in red.
+  // Read-only disk images (installers, simulator runtimes) cannot fill up or be cleaned: Space lists them, Home does not.
+  const others = drives().filter(v => v !== vol && v.key !== vol.key && !v.readOnly);
+  const asks = others.filter(v => driveQuestion(v)).length;
+  const failing = others.some(v => driveHealth(v)?.[1] === 'bad');
+  return h('a.k-card.k-pad.k-vital.k-link' + (failing ? '.k-failing' : ''), { href: '#/space' }, head,
     h('div.k-vbig.k-num', big(free), h('span.k-vsub', ' free of ' + size(vol.total))),
     h('div.k-meter', { tip: Math.round(pctFree * 100) + ' % free' }, h('i.' + lvl, { style: { width: Math.min(100, Math.max(0, used / vol.total * 100)).toFixed(1) + '%' } })),
-    h('div.k-vnote', icon('clock', 'k-s'), ttf ? 'At this pace, ' + ttf : 'Not filling up at the moment',
-      more > 0 ? h('span.k-dim', ' · +' + more + ' ' + plural(more, 'drive')) : null));
+    h('div.k-vnote', icon('clock', 'k-s'), ttf ? 'At this pace, ' + ttf : 'Not filling up at the moment'),
+    others.length ? h('div.k-dlist', others.slice(0, 4).map(v => driveRow(v, { compact: true })),
+      others.length > 4 ? h('small.k-dim', '+ ' + (others.length - 4) + ' more') : null,
+      asks ? h('small.k-dq', icon('info', 'k-xs'), ' ' + asks + ' ' + plural(asks, 'drive') + ' to decide on in Space') : null) : null);
 }
 
 function memoryCard(vitals) {
@@ -153,6 +165,22 @@ function lists(alarms, warns) {
     sectionHead(alarms.length ? 'Needs you' : 'Worth a look',
       total > rows.length ? h('a.k-more', { href: '#/safety' }, 'All ' + total, icon('right', 'k-s')) : null),
     rows.map(f => findingRow(f)));
+}
+
+/** The biggest memory and disk users, linking to Resources. */
+function biggestUsers() {
+  const mem = Array.isArray(data.usageMemory?.programs) ? data.usageMemory.programs.slice(0, 3) : [];
+  const disk = Array.isArray(data.usageDisk?.programs) ? data.usageDisk.programs.slice(0, 3) : [];
+  if (!mem.length && !disk.length) return null;
+  const col = (label, rows, tab, value) => h('div.k-bu',
+    h('span.k-label', label),
+    rows.map(p => h('a.k-burow', { href: '#/resources/' + encodeURIComponent(p.id) + '?tab=' + tab },
+      h('span.k-ellipsis', programName(p)), programKind(p) ? h('span.k-tag', programKind(p)) : null, h('span.k-sp'), h('b.k-num', value(p)))));
+  return h('section.k-card.k-pad.k-biggest',
+    h('div.k-sec-h', h('span.k-label', 'Biggest users'), h('span.k-sp'), h('a.k-more', { href: '#/resources' }, 'Resources', icon('right', 'k-s'))),
+    h('div.k-bucols',
+      mem.length ? col('Memory', mem, 'memory', p => aboutMem(p.bytes)) : null,
+      disk.length ? col('Disk', disk, 'disk', p => diskSize(p.bytes, p.partial)) : null));
 }
 
 function weekStrip() {

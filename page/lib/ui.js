@@ -142,3 +142,35 @@ export function drawer(title, body, onclose) {
 export function empty(iconName, title, text) {
   return h('div.k-empty', icon(iconName), h('b', title), text ? h('span', text) : null);
 }
+
+// ---------- dialogs: a question that names the thing, with an optional body (preview text, steps) ----------
+/** ask({ title, text, body, ok, cancel }) -> Promise<boolean>. Escape, Cancel or a click outside = false. */
+export function ask({ title, text, body, ok = 'OK', cancel = 'Cancel' }) {
+  return new Promise(resolve => {
+    let done = false;
+    const end = v => { if (done) return; done = true; wrap.classList.add('k-out'); setTimeout(() => wrap.remove(), 160); document.removeEventListener('keydown', esc); resolve(v); };
+    const esc = e => { if (e.key === 'Escape') end(false); };
+    const yes = h('button.k-btn.k-sec', { type: 'button', onclick: () => end(true) }, ok);
+    const box = h('div.k-modal.k-card', { role: 'alertdialog', 'aria-modal': 'true', 'aria-label': title },
+      h('h2', title), text ? h('p.k-muted', text) : null, body ?? null,
+      h('div.k-modal-b', h('button.k-btn.k-ghost', { type: 'button', onclick: () => end(false) }, cancel), yes));
+    const wrap = h('div.k-scrim.k-center', { onclick: e => { if (e.target === wrap) end(false); } }, box);
+    document.addEventListener('keydown', esc);
+    document.body.append(wrap);
+    yes.focus();
+  });
+}
+
+/** Copy text; when the clipboard is not allowed (some iframes), select it so the person can copy it by hand. */
+export async function copy(text, selectEl) {
+  try { await navigator.clipboard.writeText(text); toast('Copied'); return true; } catch {
+    if (selectEl) { const r = document.createRange(); r.selectNodeContents(selectEl); const s = getSelection(); s.removeAllRanges(); s.addRange(r); }
+    toast('Press Cmd+C or Ctrl+C to copy the selected text', 'bad');
+    return false;
+  }
+}
+/** A read-only block of text with a Copy button (prompts, requests for an agent, rule previews). */
+export function copyBox(text, label = 'Copy') {
+  const pre = h('pre.k-copytext', text);
+  return h('div.k-copybox', pre, h('button.k-btn.k-sec.k-sm', { type: 'button', onclick: () => copy(text, pre) }, icon('file', 'k-s'), label));
+}

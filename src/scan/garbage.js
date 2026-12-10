@@ -2,7 +2,9 @@ import { lstat, realpath } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { findingId } from '../findings.js';
+import { bytesLabel, dateLabel, pathLabel } from '../finding-text.js';
 import { canonicalPathMatches, overlaps, within } from '../path-scope.js';
+import { holdingVolumeAt, quarantineName, volumeAt } from '../volumes.js';
 
 const day = 24 * 3600_000;
 const large = 50 * 1024 ** 2;
@@ -21,18 +23,46 @@ const pythonOutputs = ['__pycache__', '.pytest_cache', '.mypy_cache', '.ruff_cac
 const rotation = /\.log\.(?:\d+(?:\.gz)?|gz)$/iu;
 const knownLog = /\.(?:log|out|err|txt)$/iu;
 const display = path => basename(path).replace(/[\x00-\x1f\x7f]/gu, '').slice(0, 52) || 'a project';
+const systemFolders = {
+  win32: new Set(['windows', 'program files', 'program files (x86)', 'programdata', 'recovery',
+    'system volume information', '$recycle.bin', 'windowsimagebackup']),
+  darwin: new Set(['system', 'library', 'private', 'backups.backupdb', 'mobilebackups']),
+  linux: new Set(['boot', 'dev', 'etc', 'proc', 'run', 'sys', 'usr', 'var', 'lost+found']),
+};
+const backupFolders = new Set(['backups.backupdb', 'windowsimagebackup', 'system volume information', '.snapshots']);
 
 async function pathStat(path) {
   try { return await lstat(path); } catch { return null; }
 }
 
-function cleanPaths(platform, dataDir, quarantined, neverTouch) {
+function cleanPaths(platform, dataDir, quarantined, neverTouch, { mountRows, excluded }) {
   const hidden = [...neverTouch, dataDir ?? join(platform.home, '.intercom-kempt'), ...quarantined.flatMap(item => item.paths ?? [])];
+  const { os } = platform;
+  const mounts = new Set([...excluded, ...mountRows.map(drive => drive.mount)]);
+  const nestedMount = (root, path) => mounts.has(path) && !within(path, root, os);
+  const protectedDirectory = path => {
+    let parent = path;
+    for (;;) {
+      if (backupFolders.has(basename(parent).toLowerCase()) || basename(parent).toLowerCase() === quarantineName) return true;
+      if (dirname(parent) === parent) return false;
+      const mount = mountRows.find(drive => drive.mount === dirname(parent));
+      if (mount && !mount.system && systemFolders[os].has(basename(parent).toLowerCase())) return true;
+      parent = dirname(parent);
+    }
+  };
+  const excludedPath = path => {
+    const drive = volumeAt(mountRows, path, os);
+    return !!(drive && (drive.backup || !drive.system && drive.scan !== true)) ||
+      excluded.some(mount => within(mount, path, os) && (!drive || mount.length > drive.mount.length));
+  };
   return {
-    os: platform.os,
+    os,
     incomplete: 0,
-    skip: path => hidden.some(root => within(root, path, platform.os)),
-    protect: path => hidden.some(root => overlaps(root, path, platform.os)),
+    nestedMount,
+    readOnly: path => holdingVolumeAt(mountRows, path, os)?.readOnly === true,
+    skip: path => hidden.some(root => within(root, path, os)) || excludedPath(path) || protectedDirectory(path),
+    protect: path => hidden.some(root => overlaps(root, path, os)) || excludedPath(path) || protectedDirectory(path) ||
+      [...mounts].some(mount => mount !== path && within(path, mount, os)),
   };
 }
 
@@ -88,14 +118,14 @@ async function safeRoot(path, policy) {
   return canonicalPathMatches(path, real, policy.os) ? stats : null;
 }
 
-async function measure(ctx, policy, path, reason, deadline, { old = Infinity, log = false } = {}) {
+async function measure(ctx, policy, path, reason, deadline, { old = Infinity, log = false, largeCache = false } = {}) {
   if (!remaining(deadline, 1) || policy.protect(path)) return null;
   const st = await pathStat(path);
   if (!st || !(st.isDirectory() || st.isFile()) || st.mtimeMs > old) return null;
   // Walkers do not follow links within trees. Also reject an ancestor alias,
   // since cache paths can be assembled from configurable base directories.
   if (!canonicalPathMatches(path, await realpath(path).catch(() => null), policy.os)) return null;
-  const size = await ctx.du(path, { strict: true, maxMs: remaining(deadline, 6000), maxEntries: 250_000 });
+  const size = await ctx.du(path, { strict: true, maxMs: remaining(deadline, largeCache ? 35_000 : 6000), maxEntries: largeCache ? 3_000_000 : 250_000 });
   if (size.truncated) policy.incomplete++;
   if (size.missing || size.truncated || size.newest > old) return null;
   if (st.isFile() && !log && !size.bytes) return null;
@@ -119,11 +149,12 @@ function manifestType(name, dirent) {
   return null;
 }
 
-async function discover(ctx, policy, roots, deadline) {
+async function discover(ctx, policy, roots, driveRoots, deadline) {
   const projects = new Map();
   const pycache = new Set();
   const repos = new Set();
   const logs = new Set();
+  const driveCaches = new Set();
   const coverage = [];
   const homeSystemFolders = [ctx.platform.caches, ctx.platform.appData, ctx.platform.localAppData,
     join(ctx.platform.home, 'AppData'), join(ctx.platform.home, 'Library')];
@@ -136,8 +167,20 @@ async function discover(ctx, policy, roots, deadline) {
       coverage.push({ area: 'space', source: root, state: 'skipped', note: 'This folder could not be checked safely.' });
       continue;
     }
+    let inaccessible = false;
     const result = await ctx.walk(root, ({ path, name, dirent }) => {
-      if (policy.skip(path)) return 'skip';
+      if (policy.nestedMount(root, path) || policy.skip(path)) return 'skip';
+      if (driveRoots.has(root) && dirent.isDirectory()) {
+        // npm uses this layout even with a custom cache location.
+        if (name === '_cacache') {
+          driveCaches.add(path);
+          return 'skip';
+        }
+        if (name === '.npm' || name.toLowerCase() === 'npm-cache') {
+          driveCaches.add(join(path, '_cacache'));
+          return 'skip';
+        }
+      }
       const type = manifestType(name, dirent);
       if (type) {
         const parent = dirname(path);
@@ -149,9 +192,9 @@ async function discover(ctx, policy, roots, deadline) {
         if (name === '__pycache__') pycache.add(path);
         if (name.startsWith('.') || ignoredDiscovery.has(name) || homeSystemFolders.includes(path)) return 'skip';
       } else if (dirent.isFile() && rotation.test(name) && logs.size < 3000) logs.add(path);
-    }, { maxDepth: 5, maxEntries: 260_000, maxMs: remaining(deadline, 24_000) });
-    coverage.push({ area: 'space', source: root, state: result.truncated ? 'skipped' : 'ok',
-      note: result.truncated ? 'This folder reached the scan limit.' : '' });
+    }, { maxDepth: 5, maxEntries: 260_000, maxMs: remaining(deadline, 24_000), onError: () => { inaccessible = true; } });
+    coverage.push({ area: 'space', source: root, state: result.truncated || inaccessible ? 'skipped' : 'ok',
+      note: result.truncated ? 'This folder reached the scan limit.' : inaccessible ? 'Some folders could not be opened.' : '' });
   }
   const nestedCaches = new Map();
   for (const path of pycache) {
@@ -167,7 +210,7 @@ async function discover(ctx, policy, roots, deadline) {
       parent = dirname(parent);
     }
   }
-  return { projects, nestedCaches, repos, logs, coverage };
+  return { projects, nestedCaches, repos, logs, driveCaches, coverage };
 }
 
 async function idleProject(ctx, policy, project, outputs, latest, deadline) {
@@ -239,7 +282,7 @@ async function standaloneCaches(ctx, policy, cache, at, deadline, add) {
     if (seen.has(path)) continue;
     seen.add(path);
     const reason = deliberate ? 'Downloaded models may be in use or kept for offline work.' : 'This tool can download or rebuild these files again.';
-    const entry = await measure(ctx, policy, path, reason, deadline);
+    const entry = await measure(ctx, policy, path, reason, deadline, { largeCache: name === 'npm' });
     if (!entry) continue;
     const recentlyChanged = entry.newest > at - 10 * 60_000;
     add(makeFinding('cache', path, name + (deliberate ? ' model storage' : ' cache'), reason, [entry], { action: !deliberate && !recentlyChanged }));
@@ -359,13 +402,43 @@ export default {
     const started = performance.now();
     const deadline = started + 105_000;
     const { platform, settings } = ctx;
-    const roots = [...new Set([...(settings.roots ?? []), platform.home].filter(isAbsolute).map(path => resolve(path)))];
-    const policy = cleanPaths(platform, ctx.dataDir, ctx.quarantined?.() ?? [], settings.neverTouch ?? []);
+    const drives = await ctx.readDrives?.() ?? { mountRows: [], excluded: [], volumes: [] };
+    const driveRoots = new Set(drives.mountRows.filter(drive => drive.scan === true && !drive.system &&
+      drive.top === drive.mount).map(drive => drive.mount));
+    const roots = [...new Set([...(settings.roots ?? []), platform.home, ...driveRoots].filter(isAbsolute).map(path => resolve(path)))];
+    const policy = cleanPaths(platform, ctx.dataDir, ctx.quarantined?.() ?? [], settings.neverTouch ?? [], drives);
     const cache = cachePaths(platform);
     const findings = [];
-    const add = finding => { if (finding) findings.push(finding); };
-    const discovery = await discover(ctx, policy, roots, started + 35_000);
+    const add = finding => {
+      if (!finding) return;
+      const { entries, target } = finding.expert;
+      const path = pathLabel(entries[0].path, platform.home);
+      const date = dateLabel(Math.max(...entries.map(entry => entry.newest)), at);
+      const places = path + (entries.length > 1 ? ' and ' + (entries.length - 1) + ' more' : '');
+      const facts = [places, bytesLabel(finding.bytes), date && 'last changed ' + date,
+        target && 'missing folder ' + pathLabel(target, platform.home)].filter(Boolean);
+      finding.detail = facts.join(' · ') + '. ' + finding.detail;
+      if (finding.paths.some(policy.readOnly)) {
+        finding.actions = [];
+        finding.detail += ' This drive is read-only.';
+      }
+      if (finding.actions.length) finding.detail += ' Set aside moves it to a folder you can restore from.';
+      findings.push(finding);
+    };
+    const discovery = await discover(ctx, policy, roots, driveRoots, started + 35_000);
     const coverage = [...discovery.coverage];
+    for (const drive of drives.volumes.filter(drive => !drive.system && drive.scan !== true)) {
+      const note = drive.backup ? 'This drive is used for backups.' :
+        drive.ambiguous ? 'Kempt could not tell this drive apart from another connected drive.' :
+          drive.scan === null ? 'Choose whether Kempt should scan this drive.' : 'Space scanning is off for this drive.';
+      coverage.push({ area: 'space', source: drive.label, state: 'skipped', note });
+    }
+    if (drives.excluded.length) coverage.push({ area: 'space', source: 'Other mounts', state: 'unsupported',
+      note: 'Kempt skips network shares and system mounts.' });
+    for (const path of discovery.driveCaches) {
+      if (remaining(deadline, 1) && !policy.protect(path) && await safeRoot(path, policy) &&
+          (await pathStat(join(path, 'content-v2')))?.isDirectory()) cache.caches.push(['npm', path]);
+    }
     const check = async (source, allowance, find) => {
       const until = Math.min(deadline, performance.now() + allowance);
       const before = policy.incomplete;

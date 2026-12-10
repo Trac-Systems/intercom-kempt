@@ -3,9 +3,11 @@ import { h, icon, mount } from '../lib/dom.js';
 import { size, count, plural, until, ago, tidyPath } from '../lib/fmt.js';
 import { check, toggle, busy, confirmButton, toast, fail, empty, expertTable } from '../lib/ui.js';
 import { tool } from '../api.js';
-import { data, watch, visible, refresh, firstRun, lastCheck } from '../app.js';
+import { data, watch, visible, refresh, firstRun, lastCheck, currentJob, startSetAside, inJob } from '../app.js';
 import { openSettings } from './settings.js';
-import { SPACE_GROUPS, groupFor, canSetAside, safeToSetAside, neverTouched, setAsideMany, loading } from './common.js';
+import { SPACE_GROUPS, groupFor, canSetAside, safeToSetAside, neverTouched, loading, jobCard, fixButtons, handToAgent, factsLine, keepButton } from './common.js';
+import { drives, driveRow } from './drives.js';
+import { setAsideAway } from '../lib/resources.js';
 
 const selected = new Set();   // finding ids the person wants to set aside
 const seen = new Set();       // ids we already applied the default selection to
@@ -30,7 +32,7 @@ export function render(main, route) {
     }
   };
   rerenderFn = paint;
-  const off = watch(['findings', 'quarantine', 'settings', 'status'], paint);
+  const off = watch(['findings', 'quarantine', 'settings', 'status', 'jobs', 'registered'], paint);
   paint();
   return () => { off(); rerenderFn = null; };
 }
@@ -50,9 +52,14 @@ function items() {
 function view() {
   if (!data.findings) return loading();
   const list = items();
-  const pickable = f => canSetAside(f) && !neverTouched(f);
-  const chosen = list.filter(f => selected.has(f.id) && pickable(f));
+  // Any item can be picked (for "Let my agent fix"); only items Kempt can move count for "Set aside".
+  const pickable = f => !neverTouched(f) && !inJob(f.id);
+  const movable = f => canSetAside(f) && pickable(f);
+  const picked = list.filter(f => selected.has(f.id) && pickable(f));
+  const chosen = picked.filter(movable);
   const bytes = chosen.reduce((n, f) => n + (f.bytes || 0), 0);
+  const job = currentJob('set_aside');
+  const running = job && !job.finished;
   const groups = SPACE_GROUPS.map(g => ({ g, items: list.filter(f => groupFor(f, SPACE_GROUPS) === g) })).filter(x => x.items.length);
 
   let left;
@@ -62,20 +69,34 @@ function view() {
       : lastCheck() ? empty('check', 'Nothing to clear up', 'No old builds, caches or logs worth moving right now.')
         : empty('scan', 'Nothing checked yet', 'Use Check now to look for old builds, caches and logs.'));
   } else {
-    const btn = h('button.k-btn.k-go.k-lg', { type: 'button', disabled: !chosen.length },
+    const btn = h('button.k-btn.k-go.k-lg', { type: 'button', disabled: !chosen.length || running },
       chosen.length ? 'Set aside ' + size(bytes) + ' safely' : 'Pick something to set aside');
-    btn.addEventListener('click', () => busy(btn, async () => {
-      await setAsideMany(chosen.map(f => f.id));
-    }));
+    btn.addEventListener('click', () => startSetAside(chosen));
+    const agentBtn = picked.length ? h('button.k-btn.k-sec', { type: 'button' }, icon('bot', 'k-s'), 'Let my agent fix ' + count(picked.length) + ' ' + plural(picked.length, 'item')) : null;
+    agentBtn?.addEventListener('click', () => busy(agentBtn, () => handToAgent(picked)));
     const days = data.settings?.quarantineDays ?? 14;
     left = h('div.k-stack',
+      job ? jobCard(job) : null,
       h('div.k-card.k-groups', groups.map(({ g, items }) => group(g, items, pickable))),
-      h('div.k-card.k-pad.k-actbar',
-        h('div', h('b.k-num', size(bytes) + ' selected · ' + count(chosen.length) + ' ' + plural(chosen.length, 'item')),
-          h('small.k-muted', 'Moved to quarantine, not deleted. You can put it back for ' + days + ' days.')),
-        btn));
+      h('div.k-card.k-pad.k-actbar.k-sticky',
+        h('div', h('b.k-num', size(bytes) + ' · ' + count(chosen.length) + ' ' + plural(chosen.length, 'item') + ' to set aside'),
+          h('small.k-muted', picked.length > chosen.length ? (picked.length - chosen.length) + ' more picked for your agent. ' : '', 'Moved to quarantine, not deleted. You can put it back for ' + days + ' days.')),
+        h('div.k-actbtns', agentBtn, btn)));
   }
-  return h('div.k-two', left, quarantineCard());
+  return h('div.k-stack', drivesCard(), h('div.k-two', left, quarantineCard()));
+}
+
+/** Every drive: built-in, external, not connected; health; the one question for a new external drive. */
+function drivesCard() {
+  const list = drives();
+  if (!list.length) return null;
+  const away = list.filter(v => v.connected === false).length;
+  return h('section.k-card.k-pad.k-drives',
+    h('div.k-sec-h', h('span.k-label', list.length === 1 ? 'Drive' : 'Drives'),
+      h('span.k-dim.k-num', list.length + (away ? ' · ' + away + ' not connected' : '')),
+      h('span.k-sp'),
+      list.length > 1 ? h('button.k-more', { type: 'button', onclick: () => openSettings() }, 'Which drives Kempt checks', icon('right', 'k-s')) : null),
+    h('div.k-dgrid', list.map(v => driveRow(v))));
 }
 
 function group(g, list, pickable) {
@@ -98,8 +119,16 @@ function group(g, list, pickable) {
   return h('div.k-group.k-open', head,
     h('div.k-gitems',
       list.slice(0, limit).map(f => item(f, pickable(f))),
+      g.id === 'agents' ? keptByAgents() : null,
       rest.length ? h('button.k-more-row', { type: 'button', onclick: () => { showAll.add(g.id); rerender(); } },
         h('span', '+ ' + rest.length + ' more · ' + size(rest.reduce((n, f) => n + (f.bytes || 0), 0))), h('span.k-sp'), h('span', 'Show all')) : null));
+}
+
+/** Agent items still inside their keep time are not findings; say how many and where to see them. */
+function keptByAgents() {
+  const kept = (Array.isArray(data.registered?.items) ? data.registered.items : []).filter(x => x.state !== 'expired');
+  if (!kept.length) return null;
+  return h('a.k-more-row', { href: '#/agents' }, h('span', kept.length + ' more ' + (kept.length === 1 ? 'item agents made is' : 'items agents made are') + ' still in use'), h('span.k-sp'), h('span', 'See on Agents'));
 }
 
 function summaryFor(g, list) {
@@ -112,28 +141,23 @@ function item(f, pickable) {
   const home = data.status?.machine?.home;
   const path = f.paths?.[0];
   const never = neverTouched(f);
-  const name = path ? tidyPath(path, home) : f.title;
-  return h('div.k-item' + (never ? '.k-never' : ''), { dataset: { id: f.id } },
-    pickable ? check(selected.has(f.id), v => { v ? selected.add(f.id) : selected.delete(f.id); rerender(); }, 'Select ' + f.title) : h('span.k-check.k-none'),
+  const moving = inJob(f.id);
+  // Name the thing first (title), then where it is.
+  const own = !canSetAside(f);
+  return h('div.k-item' + (never ? '.k-never' : '') + (moving ? '.k-moving' : ''), { dataset: { id: f.id } },
+    moving ? h('span.k-spin.k-xs.k-ckspin', { 'aria-label': 'Being set aside' })
+      : pickable ? check(selected.has(f.id), v => { v ? selected.add(f.id) : selected.delete(f.id); rerender(); }, 'Select ' + f.title) : h('span.k-check.k-none'),
     h('div.k-t',
-      h('b' + (path ? '.k-mono' : ''), { title: path || null }, name),
+      h('b', f.title || (path ? tidyPath(path, home) : 'Item')),
       never ? h('small', icon('lock', 'k-xs'), ' On your never-touch list. Kempt leaves it alone.')
-        : h('small', path ? f.detail || f.title : f.detail || ''),
-      !pickable && !never && f.fix ? h('small.k-fix', f.fix) : null,
+        : f.detail ? h('small', f.detail) : null,
+      factsLine(f, { path: true, bytes: false }),
+      own && !never ? h('div.k-acts', fixButtons(f)) : f.kind === 'agent-created' && !never ? h('div.k-acts', keepButton(f)) : null,
       expertOpen.has(f.id) || data.settings?.expertOpen ? expertTable(f.expert, [['paths', f.paths], ['id', f.id], ['first seen', f.since]]) : null),
     data.settings?.expertOpen ? null : h('button.k-tipdot', { type: 'button', 'aria-label': 'Expert details', 'aria-expanded': String(expertOpen.has(f.id)), tip: 'Expert details',
       onclick: () => { expertOpen.has(f.id) ? expertOpen.delete(f.id) : expertOpen.add(f.id); rerender(); } }, icon('info', 'k-xs')),
     f.bytes ? h('span.k-num.k-isize', size(f.bytes)) : null,
-    f.actions?.some(a => a.id === 'stop') ? stopButton(f) : null,
-    path ? h('label.k-never-t', h('span', 'Never touch'), toggle(never, v => setNever(f.paths, v), 'Never touch ' + name)) : null);
-}
-
-// A leftover process: stopping it cannot be undone, so the button asks once more (confirmButton).
-function stopButton(f) {
-  const label = f.actions.find(a => a.id === 'stop')?.label || 'Stop it';
-  return confirmButton(label, 'Stop now', async () => {
-    try { await tool('stop_process', { id: f.id }); toast('Stopped'); refresh('findings', 'status'); } catch (e) { fail(e); }
-  });
+    path && !own ? h('label.k-never-t', h('span', 'Never touch'), toggle(never, v => setNever(f.paths, v), 'Never touch ' + (f.title || path))) : null);
 }
 
 async function setNever(paths, on) {
@@ -162,6 +186,15 @@ function quarantineCard() {
 
 function qItem(it) {
   const home = data.status?.machine?.home;
+  const away = setAsideAway(it);
+  if (away) {
+    const where = Array.isArray(it.paths) && it.paths[0] ? tidyPath(it.paths[0], home) : '';
+    return h('div.k-qitem.k-away',
+      h('div.k-t', h('b', { title: where || null }, it.title || where || 'Item'),
+        h('small.k-num', size(it.bytes ?? 0), ' · ', away[0]),
+        h('small.k-dim', 'The ' + (data.settings?.quarantineDays ?? 14) + ' days wait while the drive is away.')),
+      h('div.k-qbtns', h('button.k-btn.k-ghost.k-sm', { type: 'button', disabled: true }, icon('plug', 'k-s'), away[1])));
+  }
   const restore = h('button.k-btn.k-sec.k-sm', { type: 'button' }, icon('undo', 'k-s'), 'Put back');
   restore.addEventListener('click', () => busy(restore, async () => {
     await tool('restore', { id: it.id });
@@ -178,7 +211,7 @@ function qItem(it) {
   const where = Array.isArray(it.paths) && it.paths[0] ? tidyPath(it.paths[0], home) : '';
   return h('div.k-qitem',
     h('div.k-t', h('b', { title: where || null }, it.title || where || 'Item'),
-      h('small.k-num', size(it.bytes ?? 0), ' · ', it.expires ? 'deleted ' + until(it.expires) : 'set aside ' + ago(it.at))),
+      h('small.k-num', size(it.bytes ?? 0), ' · ', it.expires ? 'deleted ' + until(it.expires) : 'set aside ' + ago(it.at), it.volumeLabel ? ' · ' + (it.location || 'on drive “' + it.volumeLabel + '”') : '')),
     h('div.k-qbtns', del, restore));
 }
 
