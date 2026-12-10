@@ -154,7 +154,8 @@ const machines = standalone ? [] : [
 
 const community = standalone ? { on: false } : {
   on: true, communityId: '53bbf4f8684f91e4723bf00a284a1b172d02d18e24a8be680453408b808b7735',
-  lastRun: { at: NOW - 95 * MIN, summary: 'Read 14 new posts. Confirmed the color-stringify takeover from the npm advisory, replied to 2 threads, posted 1 new report about a fake MCP server.', posted: 1, replied: 2, verdicts: 3 },
+  lastRun: { at: NOW - 95 * MIN, summary: 'Read 14 new posts. Confirmed the color-stringify takeover from the npm advisory, replied to 2 threads, posted 1 new report about a fake MCP server.', posted: 1, replied: 2, verdicts: 3,
+    ...(typeof location !== 'undefined' && new URLSearchParams(location.search).has('refused') && { posted: 0, replied: 0, refused: 2, refusedReason: 'Posting is off for this caller' }) },
   tips: [
     { key: 'npm/color-stringify@4.2.1', kind: 'malicious-package', title: 'color-stringify 4.2.1 steals saved passwords', at: NOW - 7 * H, matches: mode === 'alarm', checkable: true,
       author: { key: 'a1f0', name: 'lena', reputation: 4.2 }, myVerdict: 'confirmed', verdicts: [{ author: 'b2', verdict: 'confirmed' }, { author: 'c3', verdict: 'confirmed' }] },
@@ -506,7 +507,7 @@ function status() {
   let reclaimable = 0;
   for (const f of shown()) { if (counts[f.level] !== undefined) counts[f.level]++; if (f.group === 'space' && f.actions.some(a => a.id === 'quarantine')) reclaimable += f.bytes; }
   return {
-    running: true, version: '0.2.4', machine: { name: 'mira-mbp', os: 'darwin', release: '25.6.0', arch: 'arm64', memory: vitals.memory.total, home: HOME },
+    running: true, version: '0.2.5', machine: { name: 'mira-mbp', os: 'darwin', release: '25.6.0', arch: 'arm64', memory: vitals.memory.total, home: HOME },
     counts, reclaimable, verdict: counts.alarm ? 'alarm' : counts.warn ? 'warn' : 'ok', vitals: mode === 'first' ? null : vitalsPage({}), scans, scanning,
     intel: { feeds, indicators: 1 }, quarantine: summary(), agents: Object.values(agents).sort((x, y) => (y.lastSeen ?? 0) - (x.lastSeen ?? 0)).slice(0, 6).map(a => ({ name: a.name, lastSeen: a.lastSeen })),
     agentsTotal: Object.keys(agents).length, alerts: [], alertsTotal: 0,

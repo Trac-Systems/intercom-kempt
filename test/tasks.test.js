@@ -76,6 +76,9 @@ test('AgentHub delivery carries a task ID only, and cancelled tasks stay closed'
   assert.equal(listed.copyText, 'Kempt asks your agent: ' + record.title + '. Start with kempt_task ' + JSON.stringify({ id: record.id }) + '.');
   assert.doesNotMatch(listed.copyText, /private|local note/u);
   await callTool(app, owner, 'task_cancel', { id: record.id });
+  await new Promise(resolve => setImmediate(resolve));
+  const withdrawn = calls.find(call => call.url.endsWith('/tasks/withdraw'));
+  assert.deepEqual(withdrawn?.body, { id: 'hub-task-1' }, 'cancelling takes the request back out of the AgentHub inbox');
   assert.equal((await callTool(app, owner, 'tasks', { all: true })).tasks.find(x => x.id === record.id).copyText, undefined);
   await assert.rejects(callTool(app, agent, 'task_update', { id: record.id, state: 'working' }), { code: 'conflict' });
 });

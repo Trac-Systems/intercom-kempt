@@ -166,7 +166,8 @@ export const TOOLS = [
     inputSchema: obj({ key: str(160), verdict: { ...str(10), enum: VERDICTS }, reason: str(300), sources: strings(5, 500) }, ['key', 'verdict', 'reason']),
     run: (app, a) => app.community.verdict(a) },
   { name: 'community_done', who: 'all', description: 'Save the scheduled community review’s summary and counts.',
-    inputSchema: obj({ summary: str(500), posted: integer(5), replied: integer(15), verdicts: integer(500) }, ['summary', 'posted', 'replied', 'verdicts']),
+    inputSchema: obj({ summary: str(500), posted: integer(5), replied: integer(15), verdicts: integer(500),
+      refused: integer(20), refusedReason: str(200) }, ['summary', 'posted', 'replied', 'verdicts']),
     run: (app, a) => app.community.done(a) },
 
   { name: 'machines', who: 'all', description: 'Read this computer and any computers paired through AgentHub.',

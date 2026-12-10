@@ -98,6 +98,15 @@ export function createHub(config, { fetchImpl = globalThis.fetch, log = () => {}
       catch { return { ok: false }; }
     },
     task: t => call('POST', '/tasks', t),
+    // Take a task back out of the AgentHub inbox (AgentHub 0.2.46). Older hubs answer 404: the request stays there.
+    async withdrawTask(id) {
+      if (!config) return { withdrawn: false };
+      try { return await call('POST', '/tasks/withdraw', { id }); }
+      catch (error) {
+        if (error.status === 404) return { withdrawn: false, unsupported: true };
+        throw error;
+      }
+    },
     machines: () => call('GET', '/machines'),
     agents: () => call('GET', '/agents'),
     // This app's own agent schedule (AgentHub 0.2.45). Older hubs answer 404: no schedule known.

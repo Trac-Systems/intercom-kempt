@@ -80,6 +80,7 @@ const screens = [
   ['14-computers-standalone', '?mock=standalone#/computers'],
   ['15-community', '?mock=1#/community'],
   ['15b-community-agent-off', '?mock=agentoff#/community'],
+  ['15c-community-refused', '?mock=1&refused=1#/community', null, 'desk'],
   ['16-community-off', '?mock=standalone#/community'],
   ['17-coverage', '?mock=1#/coverage'],
   ['18-settings', '?mock=1#/home?settings=1', async p => { await p.waitForSelector('.k-drawer .k-set'); await wait(250); }],

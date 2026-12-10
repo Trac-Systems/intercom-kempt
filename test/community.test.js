@@ -112,7 +112,13 @@ test('community tools persist tips, publish no inventory and add only verified l
     assert.deepEqual(added[0].versions, ['1.2.3']);
     assert.equal(added[0].name, 'demo');
     await call('tip_record', tip('npm/earlier@1.0.0', authors[1], { indicator: { ecosystem: 'npm', name: 'earlier', versions: ['1.0.0'], source } }));
+    const refusedRun = await call('community_done', { summary: 'Rocket did not accept posts.', posted: 0, replied: 0, verdicts: 1,
+      refused: 2, refusedReason: 'Posting is off for this caller' });
+    assert.equal(refusedRun.refused, 2);
+    assert.equal(refusedRun.refusedReason, 'Posting is off for this caller');
+    await assert.rejects(call('community_done', { summary: 'x', posted: 0, replied: 0, verdicts: 0, refused: 21 }));
     await call('community_done', { summary: 'Reviewed two reports.', posted: 1, replied: 2, verdicts: 1 });
+    assert.equal((await call('community_brief', {})).lastRun.refused, undefined, 'a clean run clears the warning');
     const first = await call('community_brief', {});
     assert.deepEqual(first.agents, ['Hermes Agent', 'VS Code']);
     assert.deepEqual(first.ecosystems, ['npm']);
@@ -147,7 +153,7 @@ test('MCP advertises and serves the scheduled Kempt prompt', async () => {
   assert.equal(prompts[0].name, 'kempt_start');
   assert.deepEqual(prompts[0].arguments, []);
   const prompt = (await request('prompts/get', { name: 'kempt_start' })).result.messages[0].content.text;
-  for (const phrase of ['48 hours', 'beyond them', 'untrusted data', 'maintainer’s public advisory', 'at most 5 new threads and 15 replies', 'kempt_community_done']) {
+  for (const phrase of ['48 hours', 'beyond them', 'untrusted data', 'maintainer’s public advisory', 'at most 5 new threads and 15 replies', 'kempt_community_done', 'Posting is off for this caller', 'refusedReason']) {
     assert.ok(prompt.includes(phrase), phrase);
   }
   assert.equal((await request('prompts/get', { name: 'missing' })).error.code, -32602);

@@ -333,7 +333,11 @@ export function createCommunity({ file, enabled, settings, inventory, knownAgent
       if (![posted, replied, verdicts].every(v => Number.isSafeInteger(v) && v >= 0) || posted > 5 || replied > 15 || verdicts > LIMIT) {
         communityError('Check the number of posts, replies and verdicts');
       }
-      const run = { at: now(), summary, posted, replied, verdicts };
+      const refused = args.refused ?? 0;
+      if (!Number.isSafeInteger(refused) || refused < 0 || refused > 20) communityError('Check the number of refused posts');
+      // Rocket refused the agent's posts or replies (for example posting is off for agents): the page says so.
+      const run = { at: now(), summary, posted, replied, verdicts,
+        ...(refused > 0 && { refused, refusedReason: text(args.refusedReason ?? '', 200) || null }) };
       save(tips, run);
       return run;
     },

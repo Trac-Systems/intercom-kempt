@@ -36,6 +36,7 @@ function view() {
         h('p', run.summary || 'Your agent read the community feed.'),
         h('div.k-runstats.k-num', h('span', h('b', String(run.posted ?? 0)), ' posted'), h('span', h('b', String(run.replied ?? 0)), ' replied'), h('span', h('b', String(run.verdicts ?? 0)), ' ' + plural(run.verdicts ?? 0, 'verdict'))),
       ] : h('p.k-muted', 'Your agent has not run yet.'),
+      refusedLine(run),
       scheduleLine(c)),
     h('section.k-card.k-list',
       sectionHead('Tips', tipDot('Posts from the Kempt community on Rocket. They are only reports: Kempt never runs or installs anything a post says. A confirmed tip can only add a warning.')),
@@ -43,6 +44,17 @@ function view() {
       pager({ cursor: st.tipsCursor, shown: tips.length, total: nTips, next: c.tipsNext, limit: st.limit }, cur => goPage('community', { tipsCursor: cur }), 'tips')),
     gaps.length ? gapsCard(c) : null,
     h('div.k-rule', icon('lock', 'k-s'), h('p', h('b', 'Shared without anything personal. '), 'Posts never contain paths, user or computer names, or keys. Kempt itself never goes online for this: your agent does, through AgentHub and Rocket.')));
+}
+
+// Rocket refused the agent's posts or replies on the last run: say so and where posting is switched on.
+function refusedLine(run) {
+  const n = Number.isSafeInteger(run?.refused) ? run.refused : 0;
+  if (n <= 0) return null;
+  return h('div.k-hint', icon('shieldalert', 'k-s k-warn'), h('div',
+    h('p', h('b', 'Rocket refused ' + n + ' ' + plural(n, 'post') + '. '),
+      (run.posted ?? 0) + (run.replied ?? 0) === 0 ? 'Nothing from this run was shared with the community.' : 'Some finds from this run were not shared.'),
+    run.refusedReason ? h('p.k-small.k-muted', 'Rocket said: ', h('q', run.refusedReason)) : null,
+    h('p.k-small', 'To let your agent post, open Rocket in AgentHub and turn on ', h('b', 'Settings › Agents › Posting'), '.')));
 }
 
 // When AgentHub runs the agent next, or that it does not run at all (no schedule on).

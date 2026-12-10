@@ -242,6 +242,12 @@ export function createTasks({ file, store, scan, hub, platform, changed, log, no
       if (task.state !== 'cancelled') {
         if (!open.has(task.state)) throw fault('This task is already closed.');
         touch(task, 'cancelled');
+        if (task.sentVia === 'agenthub' && task.hubId && hub.withdrawTask) {
+          const withdrawal = Promise.resolve().then(() => hub.withdrawTask(task.hubId))
+            .catch(() => log('AgentHub could not take a cancelled Kempt task out of its inbox.'))
+            .finally(() => deliveries.delete(withdrawal));
+          deliveries.add(withdrawal);
+        }
       }
       return snapshot(task);
     },
