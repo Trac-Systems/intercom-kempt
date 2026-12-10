@@ -1,3 +1,4 @@
+import { listPage, namedPage } from './list-page.js';
 import { indicatorId } from './intel/indicators.js';
 import { packageName } from './intel/versions.js';
 import { readJsonOr, writeJson } from './files.js';
@@ -6,6 +7,7 @@ import { COMMUNITY_ID, TIP_KINDS, VERDICTS, communityError, createPublicText, ma
 const HALF_LIFE = 30 * 24 * 3600_000;
 const LIMIT = 500;
 const MAX_REPLIES = 40;
+const MAX_BYTES = 4 << 20;
 const authorKey = /^[a-f0-9]{64}$/iu;
 const tipKey = /^[a-z0-9@._:/#%+-]{1,160}$/iu;
 const verdictIn = verdict => VERDICTS.includes(verdict);
@@ -87,12 +89,44 @@ export function tipCoverage(gaps) {
   }));
 }
 
-export function createCommunity({ file, enabled, settings, inventory, knownAgents, intel, store, identity, changed = () => {}, now = Date.now }) {
+function communityPage(name, rows, args) {
+  return namedPage(name, listPage(rows, { limit: args.limit, cursor: args[name + 'Cursor'] ?? args.cursor }));
+}
+
+function boundTip(tip) {
+  const sources = field => Array.isArray(field) ? field.filter(item => typeof item === 'string').slice(0, 5) : undefined;
+  const { indicator, verdict, replies, ...fields } = tip;
+  return { ...fields,
+    replies: Object.fromEntries(Object.entries(replies ?? {}).filter(([key, reply]) => authorKey.test(key) && verdictIn(reply?.value))
+      .sort((a, b) => b[1].at - a[1].at).slice(0, MAX_REPLIES).map(([key, { value, at }]) => [key, { value, at }])),
+    ...(indicator ? { indicator: { ...indicator, sources: sources(indicator.sources) ?? [],
+      versions: (Array.isArray(indicator.versions) ? indicator.versions : []).filter(v => typeof v === 'string').slice(0, 20) } } : {}),
+    ...(verdict ? { verdict: { ...verdict, sources: sources(verdict.sources) } } : {}),
+  };
+}
+
+export function createCommunity({ file, enabled, settings, inventory, knownAgents, intel, store, identity, changed = () => {}, log = () => {}, now = Date.now }) {
   const text = createPublicText(identity);
   let snapshot, damaged = false;
   try {
-    snapshot = enabled ? readJsonOr(file, { tips: [], lastRun: null }, 4 << 20) : { tips: [], lastRun: null };
-    if (!Array.isArray(snapshot.tips) || snapshot.tips.length > LIMIT) throw new Error('Invalid community data');
+    snapshot = enabled ? readJsonOr(file, { tips: [], lastRun: null }, 24 << 20) : { tips: [], lastRun: null };
+    if (!Array.isArray(snapshot.tips)) throw new Error('Invalid community data');
+    let size = Buffer.byteLength(JSON.stringify(snapshot.lastRun ?? null)) + 40;
+    const bounded = [];
+    for (const tip of snapshot.tips.slice(-LIMIT).reverse()) {
+      if (!tip || typeof tip.key !== 'string') continue;
+      const row = boundTip(tip);
+      const bytes = Buffer.byteLength(JSON.stringify(row)) + 1;
+      if (size + bytes > MAX_BYTES) break;
+      bounded.push(row);
+      size += bytes;
+    }
+    bounded.reverse();
+    if (JSON.stringify(bounded) !== JSON.stringify(snapshot.tips)) {
+      log('Kempt normalized saved community tips to its retention limits.');
+      writeJson(file, { tips: bounded, lastRun: snapshot.lastRun });
+    }
+    snapshot.tips = bounded;
   } catch {
     damaged = true;
     snapshot = { tips: [], lastRun: null };
@@ -104,7 +138,11 @@ export function createCommunity({ file, enabled, settings, inventory, knownAgent
     if (damaged) communityError('Kempt could not read saved community tips', 'conflict');
   }
   function save(next = tips, run = lastRun) {
-    writeJson(file, { tips: [...next.values()], lastRun: run });
+    const snapshot = { tips: [...next.values()], lastRun: run };
+    if (snapshot.tips.length > LIMIT || Buffer.byteLength(JSON.stringify(snapshot)) >= MAX_BYTES) {
+      communityError('The community tip store is full', 'rate_limited');
+    }
+    writeJson(file, snapshot);
     if (next !== tips) {
       tips.clear();
       for (const [key, tip] of next) tips.set(key, tip);
@@ -157,6 +195,13 @@ export function createCommunity({ file, enabled, settings, inventory, knownAgent
     return [...counts].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([gap, count]) => ({ gap, count }));
   }
 
+  function matchingIsPartial() {
+    const { packages, agents, extensions } = inventory;
+    return Boolean(packages?.entriesTruncated || (agents?.serversTotal ?? 0) > (agents?.servers?.length ?? 0) ||
+      [...(extensions?.browsers ?? []), ...(extensions?.editors ?? [])].some(row =>
+        row.profilesTruncated || (row.extensionsTotal ?? 0) > (row.extensions?.length ?? 0)));
+  }
+
   function isInOfficialFeed(indicator) {
     const { ecosystem, name, versions } = indicator;
     return versions.some(version => intel.match(ecosystem, name, version).some(hit => hit.source === 'osv' && !hit.withdrawn));
@@ -204,18 +249,26 @@ export function createCommunity({ file, enabled, settings, inventory, knownAgent
 
   return {
     enabled, checkOfficial, gaps,
-    brief(coverage) {
+    brief(coverage, args = {}, summary) {
       gate();
       checkOfficial();
       const incomplete = new Map();
       for (const row of coverage) if (row.scanner !== 'community' && row.state !== 'ok' && row.state !== 'not-found' && /^[a-z-]+$/u.test(row.scanner ?? '')) {
         incomplete.set(row.scanner, (incomplete.get(row.scanner) ?? 0) + 1);
       }
+      if (summary) {
+        for (const [scanner, counts] of Object.entries(summary.byScanner)) {
+          if (scanner === 'community') continue;
+          const missing = Object.entries(counts).filter(([state]) => state !== 'ok' && state !== 'not-found')
+            .reduce((sum, [, count]) => sum + count, 0);
+          if (missing) incomplete.set(scanner, missing);
+        }
+      }
       const list = views();
       return {
-        enabled, communityId: settings.communityId ?? COMMUNITY_ID, ...coarseInventory(inventory, knownAgents),
-        openTips: list.filter(tip => !tip.verdict || tip.verdict.value === 'unsure').slice(0, 100), tips: list.slice(0, 100),
-        gaps: gaps(), coverageGaps: [...incomplete].sort().map(([scanner, count]) => ({ scanner, count })), lastRun,
+        enabled, communityId: settings.communityId ?? COMMUNITY_ID, matchingPartial: matchingIsPartial(), ...coarseInventory(inventory, knownAgents),
+        ...communityPage('openTips', list.filter(tip => !tip.verdict || tip.verdict.value === 'unsure'), args),
+        ...communityPage('tips', list, args), ...communityPage('gaps', gaps(), args), coverageGaps: [...incomplete].sort().map(([scanner, count]) => ({ scanner, count })), lastRun,
       };
     },
     shareDraft(args) { gate(); return makeShareDraft(args, text); },
@@ -286,19 +339,24 @@ export function createCommunity({ file, enabled, settings, inventory, knownAgent
     },
     // The person's view (dashboard): every tip with a plain title, the author's reputation, my verdict, others'
     // verdicts and whether it matches something on this computer.
-    pageView() {
-      if (!enabled || damaged) return { on: false };
+    pageView(args = {}) {
+      if (!enabled || damaged) return { on: false, ...communityPage('tips', [], args),
+        ...communityPage('openTips', [], args), ...communityPage('gaps', [], args) };
       const matching = new Set(matchingTips().map(t => t.key));
       const raw = new Map([...tips.values()].map(t => [t.key, t]));
       const label = t => t.title ?? (t.indicator ? `${t.indicator.name} ${t.indicator.versions.join(', ')} (${t.indicator.ecosystem})` : t.key);
-      return {
-        on: true, communityId: settings.communityId ?? COMMUNITY_ID, lastRun, gaps: gaps(),
-        tips: views().slice(0, 100).map(t => ({
+      const list = views().sort((a, b) => Number(matching.has(b.key)) - Number(matching.has(a.key)));
+      const decorate = t => ({
           key: t.key, kind: t.kind, title: label(t), at: t.at, checkable: t.checkable, gap: t.gap,
           matches: matching.has(t.key),
           author: { key: t.author, reputation: t.reputation }, myVerdict: t.verdict?.value ?? null,
           verdicts: Object.entries(raw.get(t.key)?.replies ?? {}).map(([author, r]) => ({ author, verdict: r.value })),
-        })),
+      });
+      const tipPage = communityPage('tips', list, args);
+      const openPage = communityPage('openTips', list.filter(tip => !tip.verdict || tip.verdict.value === 'unsure'), args);
+      return {
+        on: true, communityId: settings.communityId ?? COMMUNITY_ID, lastRun, matchingPartial: matchingIsPartial(), ...communityPage('gaps', gaps(), args),
+        ...tipPage, tips: tipPage.tips.map(decorate), ...openPage, openTips: openPage.openTips.map(decorate),
       };
     },
     matchingTips,

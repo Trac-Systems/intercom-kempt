@@ -1,10 +1,18 @@
 import { randomUUID } from 'node:crypto';
+import { readdirSync, unlinkSync } from 'node:fs';
+import { listPage, countBy } from './list-page.js';
 import { join } from 'node:path';
 import { readJsonOr, writeJson } from './files.js';
+import { boundEvidence } from './finding-evidence.js';
 import { findingHelp } from './finding-help.js';
 import { findSecrets } from './secretlike.js';
 import { findSeeds } from './seed.js';
 
+export const TASK_FINDING_LIMIT = 200;
+const OPEN_LIMIT = 200;
+const HISTORY_LIMIT = 1000;
+const VERIFY_LIMIT = 20;
+const idPattern = /^[a-z0-9][a-z0-9-]{0,79}$/iu;
 const open = new Set(['queued', 'sent', 'working']);
 const states = [...open, 'done', 'failed', 'cancelled'];
 export const taskStates = states;
@@ -18,24 +26,35 @@ function cleanNote(note) {
 
 function facts(finding, os) {
   const { id, scanner, kind, level, title, detail, expert, paths, bytes, since } = finding;
-  const safe = Object.fromEntries(Object.entries(expert ?? {}).map(([key, value]) => {
-    if (!Array.isArray(value)) return [key, value];
-    const bounded = [];
-    let left = 10_000;
-    for (const entry of value.slice(0, 100)) {
-      left -= Buffer.byteLength(JSON.stringify(entry) ?? '');
-      if (left < 0) break;
-      bounded.push(entry);
-    }
-    return [key, bounded];
-  }));
-  return { id, scanner, kind, level, title, detail, expert: safe, paths, bytes, since,
-    howTo: finding.howTo ?? findingHelp({ ...finding, expert: { ...expert, remediation: finding.fix } }, os) };
+  const bounded = boundEvidence(expert, { byteLimit: 20_000 });
+  const howTo = boundEvidence(finding.howTo ?? findingHelp({ ...finding, expert: { ...expert, remediation: finding.fix } }, os),
+    { byteLimit: 10_000 });
+  return { id, scanner, kind, level, title, detail, expert: bounded.expert,
+    expertTotals: { ...finding.expertTotals, ...bounded.totals }, expertTruncated: Boolean(finding.expertTruncated || bounded.truncated),
+    paths: (paths ?? []).slice(0, 50), pathsTotal: finding.pathsTotal ?? paths?.length ?? 0, bytes, since,
+    howTo: howTo.expert, ...(howTo.truncated || finding.howToTruncated ? { howToTruncated: true } : {}) };
 }
 
 export function createTasks({ file, store, scan, hub, platform, changed, log, now = Date.now }) {
   const location = file('tasks.json');
-  const records = new Map(readJsonOr(location, []).map(task => [task.id, task]));
+  const loaded = readJsonOr(location, []);
+  const records = new Map();
+  for (const task of Array.isArray(loaded) ? loaded : []) {
+    if (!idPattern.test(task?.id ?? '') || !states.includes(task.state)) continue;
+    const ids = Array.isArray(task.findingIds) ? [...new Set(task.findingIds.filter(id => typeof id === 'string' && id.length <= 120))] : [];
+    const findingIds = ids.slice(0, TASK_FINDING_LIMIT);
+    const findingIdsTotal = Math.max(ids.length, Number.isSafeInteger(task.findingIdsTotal) ? task.findingIdsTotal : 0);
+    const { id, title, state, createdAt, updatedAt, sentVia, note, hubId, agent, verifiedAt, outcome, perFinding } = task;
+    const text = (value, limit) => typeof value === 'string' && !findSecrets(value, { max: 1 }).length &&
+      !findSeeds(value, { max: 1 }).length ? value.slice(0, limit) : undefined;
+    const time = value => Number.isFinite(value) ? value : undefined;
+    records.set(id, { id, title: text(title, 120), state, createdAt: time(createdAt), updatedAt: time(updatedAt),
+      sentVia: ['agenthub', 'copy'].includes(sentVia) ? sentVia : undefined, note: text(note, 1000), hubId: text(hubId, 120),
+      agent: text(agent, 60), verifiedAt: time(verifiedAt), outcome: ['fixed', 'still-there', 'partly'].includes(outcome) ? outcome : undefined, findingIds,
+      ...(findingIdsTotal > findingIds.length ? { findingIdsTotal } : {}),
+      ...(perFinding ? { perFinding: Object.fromEntries(findingIds.filter(id => Object.hasOwn(perFinding, id)).map(id => [id, perFinding[id] === 'fixed' ? 'fixed' : 'still-there'])) } : {}),
+    });
+  }
   const verifying = new Map();
   const deliveries = new Set();
   let closed = false;
@@ -43,7 +62,35 @@ export function createTasks({ file, store, scan, hub, platform, changed, log, no
   // Open tasks carry the request text, so the person can also paste it into an agent when none picks the task up.
   const withCopy = task => ({ ...snapshot(task), ...(open.has(task.state) ? { copyText: copyText(task) } : {}) });
   const factsFile = id => file(join('task-facts', id + '.json'));
-  const save = () => { writeJson(location, [...records.values()]); changed('tasks'); };
+  function trim() {
+    const recent = [...records.values()].sort((a, b) => b.updatedAt - a.updatedAt || b.createdAt - a.createdAt || b.id.localeCompare(a.id));
+    const removed = [...recent.filter(task => open.has(task.state)).slice(OPEN_LIMIT),
+      ...recent.filter(task => !open.has(task.state)).slice(HISTORY_LIMIT)];
+    for (const task of removed) records.delete(task.id);
+    return removed;
+  }
+  function removeFacts(id) {
+    try { unlinkSync(factsFile(id)); } catch (error) {
+      if (error.code !== 'ENOENT') log('Kempt could not prune an old task snapshot.');
+    }
+  }
+  const save = () => {
+    const removed = trim();
+    writeJson(location, [...records.values()]);
+    for (const task of removed) removeFacts(task.id);
+    changed('tasks');
+  };
+  const removed = trim();
+  if (removed.length || JSON.stringify([...records.values()]) !== JSON.stringify(loaded)) {
+    log(removed.length ? 'Kempt retired ' + removed.length + ' saved task records and their generated snapshots at the retention limit.'
+      : 'Kempt normalized saved task evidence to its retention limits.');
+    writeJson(location, [...records.values()]);
+  }
+  try {
+    for (const name of readdirSync(file('task-facts'))) {
+      if (name.endsWith('.json') && idPattern.test(name.slice(0, -5)) && !records.has(name.slice(0, -5))) removeFacts(name.slice(0, -5));
+    }
+  } catch (error) { if (error.code !== 'ENOENT') throw error; }
   const requireTask = id => {
     const task = records.get(id);
     if (!task) throw fault('Kempt could not find this task.', 'not_found');
@@ -58,16 +105,27 @@ export function createTasks({ file, store, scan, hub, platform, changed, log, no
 
   function detail(id) {
     const task = requireTask(id);
-    const previous = readJsonOr(factsFile(id), {});
+    const location = factsFile(id);
+    const previous = readJsonOr(location, {}, 128 << 20);
+    const bounded = Object.fromEntries(task.findingIds.filter(fid => Object.hasOwn(previous, fid) && previous[fid])
+      .map(fid => [fid, facts(previous[fid], platform.os)]));
+    if (JSON.stringify(previous) !== JSON.stringify(bounded)) writeJson(location, bounded);
     const findings = task.findingIds.map(fid => {
       const finding = store.get(fid);
-      return finding ? facts(finding, platform.os) : { ...previous[fid], id: fid, present: false };
+      const saved = Object.hasOwn(bounded, fid) ? bounded[fid] : null;
+      return finding ? facts(finding, platform.os) : { ...saved, id: fid, present: false };
     });
     return { ...withCopy(task), findings };
   }
 
   async function create(findingIds, note) {
     if (closed) throw fault('Kempt is stopping. Try again when it is running.');
+    if (!Array.isArray(findingIds) || findingIds.length < 1 || findingIds.length > TASK_FINDING_LIMIT) {
+      throw fault('Choose between 1 and ' + TASK_FINDING_LIMIT + ' findings.', 'invalid_argument');
+    }
+    if ([...records.values()].filter(task => open.has(task.state)).length >= OPEN_LIMIT) {
+      throw fault('The open task list is full.', 'rate_limited');
+    }
     note = cleanNote(note);
     const ids = [...new Set(findingIds)];
     const findings = ids.map(id => {
@@ -101,7 +159,7 @@ export function createTasks({ file, store, scan, hub, platform, changed, log, no
     try {
       const answer = await hub.task({ title: task.title, tool: 'task', args: { id: task.id } });
       if (answer?.ok && typeof answer.id === 'string') {
-        task.hubId = answer.id;
+        task.hubId = answer.id.slice(0, 120);
         if (task.state === 'queued') touch(task, 'sent');
         else save();
         return snapshot(task);
@@ -121,7 +179,7 @@ export function createTasks({ file, store, scan, hub, platform, changed, log, no
     const checked = f => {
       const scanner = f.scanner ?? f.id.split(':')[0];
       const result = byScanner.get(scanner);
-      if (result?.status !== 'fulfilled' || !result.value?.ok) return false;
+      if (result?.status !== 'fulfilled' || !result.value?.ok || result.value.coverageTruncated || result.value.findingsTruncated || store.omittedByScanner?.[scanner] || task.findingIdsTotal) return false;
       return !(result.value.coverage ?? []).some(row => {
         if (row.state === 'no-access') return scanner !== 'vitals' || row.area === f.kind;
         if (row.state !== 'skipped') return false;
@@ -151,6 +209,7 @@ export function createTasks({ file, store, scan, hub, platform, changed, log, no
       if (state === 'done') return verifying.get(id);
       throw fault('Kempt is already checking the result of this task.');
     }
+    if (state === 'done' && verifying.size >= VERIFY_LIMIT) throw fault('Too many task checks are running.', 'rate_limited');
     if (agent && agent !== 'default') task.agent = agent;
     if (state !== 'done') {
       touch(task, state, note);
@@ -164,12 +223,20 @@ export function createTasks({ file, store, scan, hub, platform, changed, log, no
 
   return {
     create, detail, update,
+    pageDetail(id, args) {
+      const { findings, ...task } = detail(id);
+      const { rows, total, next } = listPage(findings, args, TASK_FINDING_LIMIT, TASK_FINDING_LIMIT);
+      return { ...task, findings: rows, findingsTotal: task.findingIdsTotal ?? total, findingsNext: next };
+    },
     createdSince: since => [...records.values()].filter(task => task.createdAt > since)
       .map(({ id, title, state, createdAt }) => ({ id, title, state, createdAt })),
     openCount: () => [...records.values()].filter(task => open.has(task.state)).length,
-    // all: every recent task (closed ones too, newest 50) so the person can see verified outcomes.
-    list: (state, all = false) => ({ tasks: [...records.values()].filter(task => state ? task.state === state : all || open.has(task.state))
-      .reverse().slice(0, all ? 50 : undefined).map(withCopy) }),
+    list(state, all = false, args) {
+      const recordsList = [...records.values()].reverse();
+      const counts = countBy(recordsList, 'state', Object.fromEntries(states.map(state => [state, 0])));
+      const { rows, total, next } = listPage(recordsList.filter(task => state ? task.state === state : all || open.has(task.state)), args, 25);
+      return { tasks: rows.map(withCopy), total, next, counts };
+    },
     cancel(id) {
       const task = requireTask(id);
       if (task.state !== 'cancelled') {

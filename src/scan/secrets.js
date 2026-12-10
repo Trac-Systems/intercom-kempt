@@ -94,6 +94,21 @@ function historySources(p) {
   ];
 }
 
+const MAX_HITS = 20_000;
+const MAX_FILE_HITS = 100;
+const MAX_OFFSETS = 10_000;
+
+function safeMemoHit(row) {
+  if (typeof row?.file !== 'string' || row.file.length > 1024 || !/^[a-f0-9]{8}$/u.test(row.fingerprint ?? '') ||
+      typeof row.tool !== 'string' || row.tool.length > 40) return null;
+  const { fingerprint, file, tool } = row;
+  if (row.seed === true && Number.isInteger(row.words)) return { seed: true, words: row.words, fingerprint, file, tool };
+  if (/^[a-z][a-z0-9-]{0,39}$/iu.test(row.type ?? '') && /^[a-z][a-z0-9 .&-]{0,39}$/iu.test(row.provider ?? '')) {
+    return { type: row.type, provider: row.provider, fingerprint, file, tool };
+  }
+  return null;
+}
+
 export default {
   id: 'secrets',
   title: 'Keys and passwords',
@@ -137,19 +152,72 @@ export default {
     }
     coverage.push({ area: 'secrets', source: 'SSH keys', state: 'ok', note: keys.length + ' keys' });
 
+    // 3. Opt-in content scans. Group hits by fingerprint so one leaked key = one finding.
+    const byKey = new Map();
+    const seenPlaces = new Set();
+    let placesTruncated = false;
+    const note = (hit, place) => {
+      const key = JSON.stringify([hit.fingerprint, place.file, place.line ?? null]);
+      if (seenPlaces.has(key)) return;
+      const k = byKey.get(hit.fingerprint) ?? { ...hit, places: [], files: new Set(), placesTotal: 0, exposed: false };
+      if (seenPlaces.size < 300_000) {
+        seenPlaces.add(key);
+        k.files.add(place.file);
+        k.placesTotal++;
+      } else {
+        placesTruncated = true;
+        k.placesTruncated = true;
+      }
+      k.exposed ||= Boolean(place.synced);
+      if (k.places.length < 30) k.places.push(place);
+      else if (place.synced && !k.places.some(p => p.synced)) k.places[29] = place;
+      byKey.set(hit.fingerprint, k);
+    };
+    const memoHits = new Map(), fileHits = new Map(), offsets = new Map();
+    const savedOffsets = Object.entries(ctx.memo.get('offsets') ?? {}).filter(([file, offset]) =>
+      file.length <= 1024 && Number.isSafeInteger(offset) && offset >= 0);
+    for (const [file, offset] of savedOffsets.slice(-MAX_OFFSETS)) offsets.set(file, offset);
+    let omittedHits = 0, omittedOffsets = Math.max(0, savedOffsets.length - MAX_OFFSETS);
+    const forgetHit = key => {
+      const row = memoHits.get(key);
+      if (!row) return;
+      memoHits.delete(key);
+      const keys = fileHits.get(row.file);
+      keys.delete(key);
+      if (!keys.size) fileHits.delete(row.file);
+    };
+    const rememberHit = row => {
+      const key = (row.seed ? 'seed' : '') + row.fingerprint + row.file;
+      if (memoHits.has(key)) return;
+      if (row.file.length > 1024) { omittedHits++; return; }
+      let fileKeys = fileHits.get(row.file);
+      if (fileKeys?.size >= MAX_FILE_HITS) {
+        offsets.delete(row.file);
+        omittedHits++;
+        return;
+      }
+      if (memoHits.size >= MAX_HITS) {
+        const oldest = memoHits.keys().next().value;
+        offsets.delete(memoHits.get(oldest).file);
+        forgetHit(oldest);
+        omittedHits++;
+      }
+      memoHits.set(key, row);
+      fileKeys = fileHits.get(row.file) ?? new Set();
+      fileKeys.add(key);
+      fileHits.set(row.file, fileKeys);
+    };
+    for (const row of Object.values(ctx.memo.get('hits') ?? {})) {
+      const hit = safeMemoHit(row);
+      if (hit) rememberHit(hit);
+    }
     if (!ctx.settings.secretsScan) {
       coverage.push({ area: 'secrets', source: 'Project .env files, shell history, agent chat histories', state: 'skipped', note: 'Turn on “Look for keys in files” in Settings' });
+      ctx.memo.set('offsets', Object.fromEntries(offsets));
+      ctx.memo.set('hits', Object.fromEntries(memoHits));
       return { findings, coverage, inventory: inv };
     }
 
-    // 3. Opt-in content scans. Group hits by fingerprint so one leaked key = one finding.
-    const byKey = new Map();
-    const note = (hit, place) => {
-      const k = byKey.get(hit.fingerprint) ?? { ...hit, places: [] };
-      if (k.places.length < 30) k.places.push(place);
-      byKey.set(hit.fingerprint, k);
-    };
-    const memoHits = ctx.memo.get('hits') ?? {};
     // 3a. shell histories
     const hist = ctx.platform.os === 'win32'
       ? [join(ctx.platform.appData, 'Microsoft', 'Windows', 'PowerShell', 'PSReadLine', 'ConsoleHost_history.txt')]
@@ -176,9 +244,8 @@ export default {
     }
     inv.scanned.envFiles = envFiles;
     // 3c. agent histories, incremental: only bytes added since the last run (offsets in memo); old hits kept in memo.
-    const offsets = ctx.memo.get('offsets') ?? {};
     let budget = 1.5 * 2 ** 30, histBytes = 0;
-    const walletReads = new Map();
+    const walletReads = new Map(), currentSeeds = new Map();
     for (const src of historySources(ctx.platform)) {
       const files = [];
       await ctx.walk(src.root, async ({ path, dirent }) => { if (dirent.isFile() && path.endsWith(src.ext)) files.push(path); }, { maxDepth: 6, maxEntries: 200_000, maxMs: 20_000 });
@@ -187,42 +254,65 @@ export default {
       stats.sort((a, b) => (b[1]?.mtimeMs ?? 0) - (a[1]?.mtimeMs ?? 0));
       for (const [f, st] of stats) {
         if (!st || budget <= 0) break;
-        const prev = offsets[f] ?? 0;
+        const prev = offsets.get(f) ?? 0;
+        const before = omittedHits;
         if (st.size <= prev) continue;
         const r = await scanFile(f, prev, budget, text => {
-          for (const h of findSecrets(text, { max: 50 })) memoHits[h.fingerprint + f] = { type: h.type, provider: h.provider, fingerprint: h.fingerprint, file: f, tool: src.tool };
-          if (ctx.settings.seedScan) for (const s of findSeeds(text, { max: 5 })) memoHits['seed' + s.fingerprint + f] = { seed: true, words: s.words, fingerprint: s.fingerprint, file: f, tool: src.tool };
+          for (const { type, provider, fingerprint } of findSecrets(text, { max: 50 })) {
+            const hit = { type, provider, fingerprint, file: f, tool: src.tool };
+            note(hit, { file: f, what: src.tool + ' chat history' });
+            rememberHit(hit);
+          }
+          if (ctx.settings.seedScan) for (const { words, fingerprint } of findSeeds(text, { max: 5 })) {
+            const hit = { seed: true, words, fingerprint, file: f, tool: src.tool };
+            currentSeeds.set(fingerprint, hit);
+            rememberHit(hit);
+          }
           for (const m of text.matchAll(new RegExp(WALLET_PATHS.source, 'giu'))) { const k = src.tool + '\0' + m[1].toLowerCase(); if (!walletReads.has(k)) walletReads.set(k, { tool: src.tool, file: f, what: m[1].slice(0, 80) }); }
         });
         budget -= r.read; histBytes += r.read;
-        offsets[f] = r.end;
+        offsets.delete(f);
+        if (before === omittedHits && f.length <= 1024) offsets.set(f, r.end);
+        if (offsets.size > MAX_OFFSETS) {
+          offsets.delete(offsets.keys().next().value);
+          omittedOffsets++;
+        }
       }
     }
-    for (const f of Object.keys(offsets)) if (!(await stat(f))) { delete offsets[f]; for (const k of Object.keys(memoHits)) if (memoHits[k].file === f) delete memoHits[k]; }
-    ctx.memo.set('offsets', offsets); ctx.memo.set('hits', memoHits);
+    for (const f of new Set([...offsets.keys(), ...fileHits.keys()])) if (!(await stat(f))) {
+      offsets.delete(f);
+      for (const key of fileHits.get(f) ?? []) forgetHit(key);
+    }
+    ctx.memo.set('offsets', Object.fromEntries(offsets));
+    ctx.memo.set('hits', Object.fromEntries(memoHits));
+    if (omittedHits || omittedOffsets || placesTruncated) coverage.push({ area: 'secrets', source: 'Chat history retention', state: 'skipped',
+      note: 'Partly retained: ' + omittedHits + ' credential locations and ' + omittedOffsets + ' read positions exceeded retention.' +
+        (placesTruncated ? ' The distinct location count is partial.' : '') });
     inv.scanned.historyBytes = histBytes;
     const pastWallet = ctx.memo.get('walletReads') ?? {};
     for (const [k, v] of walletReads) pastWallet[k] = v;
     ctx.memo.set('walletReads', pastWallet);
-    for (const h of Object.values(memoHits)) {
+    for (const h of [...memoHits.values()]) {
       if (h.seed) continue;
       note(h, { file: h.file, what: h.tool + ' chat history' });
     }
     // findings
     for (const k of byKey.values()) {
-      const exposed = k.places.some(p => p.synced);
+      const exposed = k.exposed;
       const where = [...new Set(k.places.map(p => p.file))];
+      const filesTotal = Math.max(k.files.size, where.length);
       const first = (exposed ? k.places.find(p => p.synced) : k.places[0]);
       const firstStats = await stat(first.file);
-      const permissions = where.length === 1 && first.loose ? permissionFix(firstStats, os) : undefined;
+      const permissions = filesTotal === 1 && !k.placesTruncated && k.places.length === k.placesTotal && first.loose ? permissionFix(firstStats, os) : undefined;
       findings.push({ id: findingId('secrets', 'secret', k.fingerprint), kind: 'secret', level: exposed ? 'alarm' : 'warn',
-        title: `${k.provider} key found in ${basename(first.file)}${where.length > 1 ? ' and ' + (where.length - 1) + ' more' : ''}`,
+        title: `${k.provider} key found in ${basename(first.file)}${filesTotal > 1 ? ' and ' + (filesTotal - 1) + ' more' : ''}`,
         detail: facts(first.file, firstStats) + (exposed ? 'A sync service copies this file. Replacing the credential stops use of the old one.' :
           'Programs running as you can read this copy. Replacing the credential stops use of the old one.'),
-        expert: { type: k.type, provider: k.provider, fingerprint: k.fingerprint, permissionFix: permissions, places: k.places.map(p => ({ file: p.file, line: p.line, what: p.what })) },
-        paths: where.slice(0, 20), actions: privateAction(permissions), fix: `Replace this ${k.provider} key at the provider, then keep the new one in your keychain or a secrets manager.` });
+        expert: { type: k.type, provider: k.provider, fingerprint: k.fingerprint, permissionFix: permissions, placesTotal: Math.max(k.placesTotal, k.places.length), placesTruncated: Boolean(k.placesTruncated || k.placesTotal > k.places.length), places: k.places.map(p => ({ file: p.file, line: p.line, what: p.what })) },
+        paths: where.slice(0, 20), pathsTotal: filesTotal, actions: privateAction(permissions), fix: `Replace this ${k.provider} key at the provider, then keep the new one in your keychain or a secrets manager.` });
     }
-    for (const s of Object.values(memoHits).filter(h => h.seed)) {
+    for (const hit of memoHits.values()) if (hit.seed && !currentSeeds.has(hit.fingerprint)) currentSeeds.set(hit.fingerprint, hit);
+    for (const s of currentSeeds.values()) {
       findings.push({ id: findingId('secrets', 'seed-phrase', s.fingerprint), kind: 'seed-phrase', level: SYNCED.test(s.file) ? 'alarm' : 'warn',
         title: `Wallet recovery phrase in ${s.tool} chat ${basename(s.file)}`,
         detail: facts(s.file, await stat(s.file)) + `This chat contains a ${s.words}-word recovery phrase. Moving funds to a new wallet protects them from anyone with the old phrase.`,

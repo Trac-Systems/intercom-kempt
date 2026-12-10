@@ -355,22 +355,27 @@ async function measureCatalog(catalog, budgetMs = limits.measureMs, at = Date.no
     const totals = Object.fromEntries(kinds.map(kind => [kind + 'Bytes', 0]));
     for (const component of program.components) totals[component.kind + 'Bytes'] += component.bytes;
     return { ...program, ...totals, bytes: Object.values(totals).reduce((a, b) => a + b, 0),
-      components: program.components.sort((a, b) => b.bytes - a.bytes || a.path.localeCompare(b.path)) };
+      componentsTotal: program.components.length, aliasesTotal: program.aliases.length, aliases: program.aliases.slice(0, 32),
+      components: program.components.sort((a, b) => b.bytes - a.bytes || a.path.localeCompare(b.path)).slice(0, 100) };
   }).sort(bySize);
 }
 
 async function localDiskUsage(ctx, at) {
   const cached = ctx.memo?.get('localDisk');
   // A picture with every folder measured is kept for a day; one with folders still waiting is continued next run.
-  if (cached?.at <= at && at - cached.at < day && !cached.pending) return cached;
+  if (cached?.at <= at && at - cached.at < day && !cached.pending) {
+    const bounded = boundDiskInventory(cached);
+    ctx.memo?.set('localDisk', bounded);
+    return bounded;
+  }
   const catalog = makeCatalog(ctx);
   recordAgents(catalog);
   if (ctx.platform.os === 'darwin') await recordMac(catalog);
   else if (ctx.platform.os === 'win32') await recordWindows(catalog);
   else await recordLinux(catalog);
   const programs = await measureCatalog(catalog, limits.measureMs, at);
-  const local = { at, total: programs.length, partial: catalog.partial() || programs.some(program => program.partial),
-    ...(catalog.pending ? { pending: catalog.pending } : {}), programs: programs.slice(0, 50) };
+  const local = boundDiskInventory({ at, total: programs.length, partial: catalog.partial() || programs.some(program => program.partial),
+    ...(catalog.pending ? { pending: catalog.pending } : {}), measuredTotal: programs.length, pendingTotal: 0, programs });
   ctx.memo?.set('localDisk', local);
   return local;
 }
@@ -398,13 +403,41 @@ function hubDiskRow(program, measurement, app) {
     measuredAt: !measuring && Number.isFinite(measuredAt) ? measuredAt : null };
 }
 
+export function boundDiskInventory(inventory) {
+  if (!Array.isArray(inventory?.programs)) return inventory;
+  const measured = inventory.programs.filter(program => program?.bytes != null);
+  const pending = inventory.programs.filter(program => program && program.bytes == null);
+  let changed = measured.length > 50 || pending.length > 100;
+  const programs = [...measured.slice(0, 50), ...pending.slice(0, 100)].map(program => {
+    const components = Array.isArray(program.components) ? program.components : [];
+    const aliases = Array.isArray(program.aliases) ? program.aliases.filter(alias => typeof alias === 'string') : [];
+    const componentsTotal = Math.max(program.componentsTotal ?? 0, components.length);
+    const aliasesTotal = Math.max(program.aliasesTotal ?? 0, aliases.length);
+    const sanitizeComponents = Object.hasOwn(program, 'components') &&
+      (components.length > 100 || program.componentsTotal !== componentsTotal || !Array.isArray(program.components));
+    const sanitizeAliases = Object.hasOwn(program, 'aliases') &&
+      (aliases.length > 32 || program.aliasesTotal !== aliasesTotal || aliases.length !== program.aliases?.length);
+    if (!sanitizeComponents && !sanitizeAliases) return program;
+    changed = true;
+    return { ...program, ...(sanitizeComponents ? { components: components.slice(0, 100), componentsTotal } : {}),
+      ...(sanitizeAliases ? { aliases: aliases.slice(0, 32), aliasesTotal } : {}) };
+  });
+  const measuredTotal = Math.max(inventory.measuredTotal ?? 0, measured.length);
+  const pendingTotal = Math.max(inventory.pendingTotal ?? 0, pending.length);
+  const programsTruncated = Math.max(inventory.total ?? 0, measuredTotal + pendingTotal) > programs.length;
+  if (!changed && measuredTotal === inventory.measuredTotal && pendingTotal === inventory.pendingTotal &&
+      programsTruncated === inventory.programsTruncated) return inventory;
+  return { ...inventory, programs, measuredTotal, pendingTotal, programsTruncated };
+}
+
 function addHubDiskUsage(local, catalog) {
-  if (!catalog) return local;
+  if (!catalog) return boundDiskInventory(local);
   const hub = [hubDiskRow(hubProgram, catalog.hub), ...catalog.apps.map(({ app, program }) => hubDiskRow(program, app, true))];
   const ranked = [...local.programs, ...hub].sort(bySize);
-  // Keep the measured top 50 and include rows waiting for a measurement.
-  const programs = [...ranked.filter(program => program.bytes != null).slice(0, 50), ...ranked.filter(program => program.bytes == null)];
-  return { at: local.at, total: local.total + hub.length, partial: local.partial || hub.some(program => program.partial), programs };
+  return boundDiskInventory({ at: local.at, total: local.total + (catalog.appsTotal ?? catalog.apps.length) + 1,
+    measuredTotal: (local.measuredTotal ?? local.total) + hub.filter(row => row.bytes != null).length,
+    pendingTotal: hub.filter(row => row.bytes == null).length,
+    partial: local.partial || hub.some(program => program.partial) || catalog.appsTotal > catalog.apps.length, programs: ranked });
 }
 
 export default {

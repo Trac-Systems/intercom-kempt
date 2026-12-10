@@ -65,6 +65,10 @@ export function walletLookalike(name, id) {
   return null;
 }
 
+const array = value => Array.isArray(value) ? value : [];
+const text = (value, fallback) => typeof value === 'string' ? value.slice(0, 120) : fallback;
+const riskyPermissions = perms => RISKY_PERMS.filter(perm => perms.includes(perm));
+const reports = hits => ({ reports: hits.slice(0, 25).map(({ id, url, summary }) => ({ id, url, summary })), reportsTotal: hits.length });
 const WIDE = /^(<all_urls>|\*:\/\/\*\/\*|https?:\/\/\*\/\*)$/u;
 const RISKY_PERMS = ['debugger', 'nativeMessaging', 'proxy', 'webRequestBlocking', 'declarativeNetRequestWithHostAccess', 'cookies', 'clipboardRead', 'management'];
 
@@ -77,9 +81,9 @@ async function chromiumProfiles(ctx, browser) {
     if (!/^[\w .-]{1,60}$/u.test(name)) continue;
     const dir = join(browser.root, name);
     if (!(await isDir(dir))) continue;
-    out.push({ name, label: local?.profile?.info_cache?.[name]?.name ?? name, dir });
+    out.push({ name, label: text(local?.profile?.info_cache?.[name]?.name, name), dir });
   }
-  return out;
+  return { profiles: out, total: names.length };
 }
 
 async function chromiumExtensions(ctx, profile) {
@@ -107,12 +111,12 @@ async function chromiumExtensions(ctx, profile) {
 }
 
 async function describe(ctx, id, dir, manifest, pref) {
-  const perms = [...(manifest.permissions ?? []), ...(manifest.optional_permissions ?? [])].filter(x => typeof x === 'string');
-  const hosts = [...(manifest.host_permissions ?? []), ...perms.filter(x => x.includes('://') || x === '<all_urls>'), ...(manifest.content_scripts ?? []).flatMap(c => c.matches ?? [])].filter(x => typeof x === 'string');
+  const perms = [...array(manifest.permissions), ...array(manifest.optional_permissions)].filter(x => typeof x === 'string');
+  const hosts = [...array(manifest.host_permissions), ...perms.filter(x => x.includes('://') || x === '<all_urls>'), ...array(manifest.content_scripts).flatMap(c => array(c?.matches))].filter(x => typeof x === 'string');
   const location = pref?.location;
   return {
-    id, version: String(manifest.version ?? '').slice(0, 40), name: await localName(ctx, dir, manifest), mv: manifest.manifest_version,
-    wideAccess: hosts.some(h => WIDE.test(h)), risky: perms.filter(p => RISKY_PERMS.includes(p)),
+    id, version: String(manifest.version ?? '').slice(0, 40), name: await localName(ctx, dir, manifest), mv: Number.isSafeInteger(manifest.manifest_version) ? manifest.manifest_version : undefined,
+    wideAccess: hosts.some(h => WIDE.test(h)), risky: riskyPermissions(perms),
     disabled: pref ? (pref.state === 0 || (Array.isArray(pref.disable_reasons) ? pref.disable_reasons.length > 0 : !!pref.disable_reasons)) : false,
     sideloaded: location === 4 || location === 3 || (pref && pref.from_webstore === false && location !== 5 && location !== 10 && location !== 1),
     unpacked: location === 4, policy: location === 5 || location === 10, dir,
@@ -122,7 +126,7 @@ async function describe(ctx, id, dir, manifest, pref) {
 
 async function firefoxExtensions(ctx, root) {
   const ini = await ctx.readText(join(root, 'profiles.ini'), 1 << 20);
-  if (!ini) return [];
+  if (!ini) return { extensions: [], profilesTotal: 0 };
   const profiles = [];
   let cur = null;
   for (const line of ini.split(/\r?\n/u)) {
@@ -136,18 +140,18 @@ async function firefoxExtensions(ctx, root) {
     if (!pr.Path) continue;
     const dir = pr.IsRelative === '0' ? pr.Path : join(root, ...pr.Path.split('/'));
     const data = await ctx.readJson(join(dir, 'extensions.json'), 32 << 20);
-    for (const a of data?.addons ?? []) {
-      if (a.type !== 'extension' || /^app-(builtin|system-(defaults|addons))/u.test(String(a.location))) continue;
-      const perms = [...(a.userPermissions?.permissions ?? []), ...(a.optionalPermissions?.permissions ?? [])];
-      const hosts = [...(a.userPermissions?.origins ?? [])];
-      out.push({ profile: pr.Name ?? basename(dir), id: String(a.id).slice(0, 120), version: String(a.version ?? '').slice(0, 40), name: String(a.defaultLocale?.name ?? a.id).slice(0, 120),
-        wideAccess: hosts.some(h => WIDE.test(h)), risky: perms.filter(p => RISKY_PERMS.includes(p)), disabled: a.active === false || a.userDisabled === true,
+    for (const a of array(data?.addons)) {
+      if (a?.type !== 'extension' || /^app-(builtin|system-(defaults|addons))/u.test(String(a.location))) continue;
+      const perms = [...array(a.userPermissions?.permissions), ...array(a.optionalPermissions?.permissions)];
+      const hosts = [...array(a.userPermissions?.origins)];
+      out.push({ profile: text(pr.Name, basename(dir)), id: String(a.id).slice(0, 120), version: String(a.version ?? '').slice(0, 40), name: String(a.defaultLocale?.name ?? a.id).slice(0, 120),
+        wideAccess: hosts.some(h => WIDE.test(h)), risky: riskyPermissions(perms), disabled: a.active === false || a.userDisabled === true,
         sideloaded: ['app-system-share', 'app-system-local', 'app-global', 'app-temporary'].includes(a.location) || (typeof a.signedState === 'number' && a.signedState <= 0) || a.temporarilyInstalled === true, unpacked: a.temporarilyInstalled === true,
         dir: typeof a.path === 'string' && (isAbsolute(a.path) || (ctx.platform.os === 'win32' && win32.isAbsolute(a.path))) ? a.path : dir,
         installedAt: Number(a.installDate), updatedAt: Number(a.updateDate) });
     }
   }
-  return out;
+  return { extensions: out, profilesTotal: profiles.length };
 }
 
 async function editorExtensions(ctx, root) {
@@ -161,9 +165,9 @@ async function editorExtensions(ctx, root) {
     const id = (pkg.publisher + '.' + pkg.name).toLowerCase();
     const m = meta.get(id);
     out.push({ id, version: String(pkg.version ?? '').slice(0, 40), name: String(pkg.displayName ?? pkg.name).slice(0, 120), dir: join(root, e.name),
-      source: m?.metadata?.source ?? (m?.metadata?.id ? 'gallery' : m ? 'unknown' : 'not-in-index'), sideloaded: m?.metadata?.source === 'vsix' || (m && !m.metadata?.id && m.metadata?.source !== 'gallery'),
+      source: text(m?.metadata?.source, m?.metadata?.id ? 'gallery' : m ? 'unknown' : 'not-in-index'), sideloaded: m?.metadata?.source === 'vsix' || (m && !m.metadata?.id && m.metadata?.source !== 'gallery'),
       manifestPath: join(root, e.name, 'package.json'),
-      installedAt: m?.metadata?.installedTimestamp,
+      installedAt: Number.isFinite(m?.metadata?.installedTimestamp) ? m.metadata.installedTimestamp : undefined,
       main: typeof pkg.main === 'string', activation: Array.isArray(pkg.activationEvents) && pkg.activationEvents.includes('*') ? 'always' : undefined });
   }
   // keep the newest version per id
@@ -180,7 +184,7 @@ async function jetbrains(ctx, p) {
     const plugins = p.os === 'linux' ? join(base, prod.name) : join(base, prod.name, 'plugins');
     for (const pl of await list(plugins)) if (pl.isDirectory() && !pl.name.startsWith('.')) out.push({ ide: prod.name, plugin: pl.name });
   }
-  return out.slice(0, 2000);
+  return { rows: out.slice(0, 2000), total: out.length };
 }
 
 async function extensionFacts(ctx, x) {
@@ -203,19 +207,28 @@ export default {
     const browserExts = [];
     for (const b of chromiumRoots(ctx.platform)) {
       if (!(await isDir(b.root))) { coverage.push({ area: 'extensions', source: b.name, state: 'not-found' }); continue; }
-      for (const pr of await chromiumProfiles(ctx, b)) {
+      const { profiles, total } = await chromiumProfiles(ctx, b);
+      for (const pr of profiles) {
         const exts = await chromiumExtensions(ctx, pr);
-        inventory.browsers.push({ browser: b.name, profile: pr.label, extensions: exts.map(({ dir, ...x }) => x) });
+        inventory.browsers.push({ browser: b.name, profile: pr.label, profilesTotal: total, profilesTruncated: total > 50, extensionsTotal: exts.length, extensions: exts.slice(0, 500).map(({ dir, ...x }) => x) });
         for (const x of exts) browserExts.push({ browser: b.name, profile: pr.label, eco: 'Chrome', ...x });
       }
-      coverage.push({ area: 'extensions', source: b.name, state: 'ok' });
+      coverage.push({ area: 'extensions', source: b.name, state: total > 50 ? 'skipped' : 'ok', note: total > 50 ? 'Some profiles could not be checked within the profile limit.' : undefined });
     }
     const ff = firefoxRoot(ctx.platform);
     if (await isDir(ff)) {
-      const exts = await firefoxExtensions(ctx, ff);
+      const { extensions: exts, profilesTotal } = await firefoxExtensions(ctx, ff);
       for (const x of exts) browserExts.push({ browser: 'Firefox', eco: 'Firefox', ...x });
-      inventory.browsers.push({ browser: 'Firefox', profile: '*', extensions: exts.map(({ dir, ...x }) => x) });
-      coverage.push({ area: 'extensions', source: 'Firefox', state: 'ok' });
+      const counts = new Map();
+      const retained = exts.filter(extension => {
+        const count = (counts.get(extension.profile) ?? 0) + 1;
+        counts.set(extension.profile, count);
+        return count <= 500;
+      });
+      inventory.browsers.push({ browser: 'Firefox', profile: '*', profilesTotal, profilesTruncated: profilesTotal > 30,
+        extensionsTotal: exts.length, extensions: retained.slice(0, 500).map(({ dir, ...x }) => x) });
+      coverage.push({ area: 'extensions', source: 'Firefox', state: profilesTotal > 30 ? 'skipped' : 'ok',
+        note: profilesTotal > 30 ? 'Some profiles could not be checked within the profile limit.' : undefined });
     } else coverage.push({ area: 'extensions', source: 'Firefox', state: 'not-found' });
     if (ctx.platform.os === 'darwin') coverage.push({ area: 'extensions', source: 'Safari', state: 'unsupported', note: 'Safari extensions are not listed yet' });
 
@@ -239,7 +252,7 @@ export default {
       if (hits.length) {
         findings.push({ id: findingId('extensions', 'indicator', x.browser + x.profile + x.id + x.version), kind: 'indicator', level: 'warn',
           title: `${where} extension “${x.name}” appears in a safety report`, detail: facts + 'Review the report before deciding whether to remove it.',
-          expert: { browser: x.browser, profile: x.profile, id: x.id, version: x.version, reports: hits.map(h => ({ id: h.id, url: h.url, summary: h.summary })) }, paths: [x.dir], fix: `Remove it in ${x.browser} → Extensions.` });
+          expert: { browser: x.browser, profile: x.profile, id: x.id, version: x.version, ...reports(hits) }, paths: [x.dir], fix: `Remove it in ${x.browser} → Extensions.` });
       }
     }
     for (const x of browserExts) {
@@ -257,18 +270,20 @@ export default {
     for (const ed of editorRoots(ctx.platform)) {
       if (!(await isDir(ed.root))) { coverage.push({ area: 'extensions', source: ed.name, state: 'not-found' }); continue; }
       const exts = await editorExtensions(ctx, ed.root);
-      inventory.editors.push({ editor: ed.name, extensions: exts.map(({ dir, ...x }) => x) });
+      inventory.editors.push({ editor: ed.name, extensionsTotal: exts.length, extensions: exts.slice(0, 500).map(({ dir, ...x }) => x) });
       coverage.push({ area: 'extensions', source: ed.name, state: 'ok', note: exts.length + ' extensions' });
       for (const x of exts) {
         const hits = intelHit('VSCode', x.id, x.version);
         if (hits.length) {
           findings.push({ id: findingId('extensions', 'indicator', ed.name + x.id + x.version), kind: 'indicator', level: 'warn',
             title: `${ed.name} extension “${x.name}” appears in a safety report`, detail: (await extensionFacts(ctx, x)) + 'Review the report before deciding whether to remove it.',
-            expert: { editor: ed.name, id: x.id, version: x.version, reports: hits.map(h => ({ id: h.id, url: h.url, summary: h.summary })) }, paths: [x.dir], fix: `Uninstall ${x.id} in ${ed.name}.` });
+            expert: { editor: ed.name, id: x.id, version: x.version, ...reports(hits) }, paths: [x.dir], fix: `Uninstall ${x.id} in ${ed.name}.` });
         }
       }
     }
-    inventory.jetbrains = await jetbrains(ctx, ctx.platform);
+    const plugins = await jetbrains(ctx, ctx.platform);
+    inventory.jetbrains = plugins.rows;
+    inventory.jetbrainsTotal = plugins.total;
     coverage.push({ area: 'extensions', source: 'JetBrains IDEs', state: inventory.jetbrains.length ? 'ok' : 'not-found' });
     return { findings, coverage, inventory };
   },

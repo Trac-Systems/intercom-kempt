@@ -36,7 +36,7 @@ test('machine summary contains bounded health totals and no identifying details'
     disks: [{ label: 'Main drive', freeBytes: 22 * GiB, totalBytes: 512 * GiB, daysToFull: 2.5, external: false, connected: true },
       { label: 'Drive 0123456789ac', freeBytes: 200 * GiB, totalBytes: 512 * GiB, external: false, connected: true },
       { label: 'Drive 0123456789ad', freeBytes: 0, totalBytes: 512 * GiB, external: true, connected: false }],
-    memory: { pressure: 'high' },
+    memory: { pressure: 'high' }, disksTotal: 3, alertsTotal: 4, tasksTotal: 1,
     alerts: [{ key: 'secrets:secret:01abcdef0123', level: 'alarm', title: 'A credential may be exposed' },
       { key: 'memory', level: 'alarm', title: 'Memory has been under heavy pressure' },
       { key: 'disk:0123456789ab', level: 'warn', title: 'Low disk space on Main drive' },
@@ -91,7 +91,7 @@ test('machines throttles summary attempts, retains fresh local state and handles
   assert.deepEqual(await standalone.list(), {
     local: { id: 'local', name: 'private-host', os: 'darwin', lastSeen: time,
       summary: machineSummary({ status: status(), findings, scannedAt: time, communityAlerts }) },
-    machines: [], hubAvailable: false,
+    machines: [], total: 0, next: null, hubAvailable: false,
   });
 });
 
@@ -114,7 +114,7 @@ test('app sends a private summary after a successful scan and exposes the machin
     assert.equal(calls[0].url, env.AGENTHUB_APP_API + '/machine-summary');
     assert.equal(calls[0].opts.method, 'POST');
     const body = JSON.parse(calls[0].opts.body);
-    assert.deepEqual(Object.keys(body), ['verdict', 'counts', 'disks', 'memory', 'alerts', 'scannedAt']);
+    assert.deepEqual(Object.keys(body), ['verdict', 'counts', 'disks', 'disksTotal', 'memory', 'alerts', 'alertsTotal', 'tasksTotal', 'scannedAt']);
     assert.ok(body.scannedAt <= result.local.summary.scannedAt);
     assert.equal(calls[1].url, env.AGENTHUB_APP_API + '/machines');
   } finally { await app.close(); rmSync(dataDir, { recursive: true, force: true }); }

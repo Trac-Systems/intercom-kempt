@@ -1,9 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import { closeSync, constants, fchmodSync, fstatSync, lstatSync, openSync, realpathSync } from 'node:fs';
 import { isAbsolute, resolve } from 'node:path';
-import { appendPrivate } from '../files.js';
+import { appendPrivate, readPrivate, writePrivate } from '../files.js';
 import { canonicalPathMatches, overlaps, within } from '../path-scope.js';
 
+const JOURNAL_LIMIT = 10_000;
+const WORKING_LIMIT = 20;
+const JOURNAL_BYTES = 12 << 20;
 const fault = message => Object.assign(new Error(message), { code: 'conflict' });
 
 export function permissionFix(st, os) {
@@ -55,9 +58,60 @@ function makePrivate({ finding, platform, settings }) {
 
 export function createFixes({ file, platform, settings, log }) {
   const working = new Set();
-  const write = row => appendPrivate(file, JSON.stringify(row) + '\n');
+  let rows = [];
+  let bytes = 0;
+  let unreadable = false;
+  try {
+    const saved = readPrivate(file, 64 << 20);
+    rows = saved ? saved.split('\n').map(line => JSON.parse(line)) : [];
+    bytes = Buffer.byteLength(saved) + 1;
+  } catch (error) {
+    if (error.code !== 'ENOENT') {
+      unreadable = true;
+      log('Kempt could not read the fix journal. Existing records were kept, and new fixes are blocked.');
+    }
+  }
+
+  function compact() {
+    const completed = new Set(rows.filter(row => row?.state === 'done' || row?.state === 'refused').map(row => row.id));
+    const unresolved = rows.filter(row => !completed.has(row?.id));
+    const history = rows.filter(row => completed.has(row?.id));
+    const unresolvedBytes = Buffer.byteLength(unresolved.map(row => JSON.stringify(row) + '\n').join(''));
+    if (unresolved.length > JOURNAL_LIMIT || unresolvedBytes > JOURNAL_BYTES) return false;
+    const keep = new Set(unresolved);
+    let remaining = JOURNAL_BYTES - unresolvedBytes;
+    for (let i = history.length - 1; i >= 0 && keep.size < JOURNAL_LIMIT - 2 * WORKING_LIMIT; i--) {
+      remaining -= Buffer.byteLength(JSON.stringify(history[i])) + 1;
+      if (remaining < 0) break;
+      keep.add(history[i]);
+    }
+    const next = rows.filter(row => keep.has(row));
+    const text = next.map(row => JSON.stringify(row) + '\n').join('');
+    writePrivate(file, text);
+    rows = next;
+    bytes = Buffer.byteLength(text);
+    return true;
+  }
+  if (!unreadable && (rows.length > JOURNAL_LIMIT || bytes > JOURNAL_BYTES)) {
+    if (!compact()) log('The fix journal exceeds capacity with incomplete operations. Existing records were kept.');
+  }
+
+  function write(row) {
+    if (unreadable) throw fault('The fix journal could not be verified.');
+    const line = JSON.stringify(row) + '\n';
+    const length = Buffer.byteLength(line);
+    if (row.state === 'started' && (rows.length + working.size + 1 > JOURNAL_LIMIT || bytes + (working.size + 1) * 4096 > JOURNAL_BYTES)) {
+      if (!compact() || rows.length + working.size + 1 > JOURNAL_LIMIT || bytes + (working.size + 1) * 4096 > JOURNAL_BYTES) {
+        throw fault('The fix journal is full of incomplete work.');
+      }
+    }
+    appendPrivate(file, line);
+    rows.push(row);
+    bytes += length;
+  }
 
   async function journal(finding, action, work) {
+    if (working.size >= WORKING_LIMIT) throw fault('Too many fixes are running. Try again shortly.');
     if (working.has(finding.id)) throw fault('Kempt is already working on ' + finding.title + '.');
     const entry = { id: randomUUID(), findingId: finding.id, action, at: Date.now() };
     if (action === 'permissions') entry.path = finding.paths[0];
@@ -65,11 +119,17 @@ export function createFixes({ file, platform, settings, log }) {
     working.add(finding.id);
     try {
       try { write({ ...entry, state: 'started' }); }
-      catch { throw fault('Kempt could not save the fix record.'); }
+      catch (error) {
+        if (error.code === 'conflict') throw error;
+        throw fault('Kempt could not save the fix record.');
+      }
 
       try {
         const result = await work();
-        try { write({ ...entry, state: 'done', result }); }
+        try {
+          const encoded = JSON.stringify(result);
+          write({ ...entry, state: 'done', result: Buffer.byteLength(encoded ?? '') <= 2048 ? result : { truncated: true } });
+        }
         catch { log('Kempt completed a fix but could not save the result to the fix record.'); }
         return result;
       } catch (error) {

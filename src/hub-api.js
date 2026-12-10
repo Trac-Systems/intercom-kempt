@@ -2,6 +2,7 @@
 
 const LOOPBACK = /^http:\/\/(127\.0\.0\.1|\[::1\]|localhost):\d{1,5}\/app-api\/v1$/u;
 const TIMEOUT_MS = 5000;
+const RESPONSE_MAX = 4 << 20;
 const QUEUE_MAX = 20;
 
 export class HubError extends Error {
@@ -17,7 +18,8 @@ export function hubFromEnv(env = process.env) {
 
 /** Optional features the person turned on for this app in AgentHub. */
 export function featuresFromEnv(env = process.env) {
-  return new Set(String(env.AGENTHUB_FEATURES ?? '').split(',').map(s => s.trim()).filter(s => /^[a-z0-9-]{2,30}$/u.test(s)));
+  const accepted = new Set(['community']);
+  return new Set(String(env.AGENTHUB_FEATURES ?? '').split(',').map(s => s.trim()).filter(s => accepted.has(s)));
 }
 
 /**
@@ -37,7 +39,24 @@ export function createHub(config, { fetchImpl = globalThis.fetch, log = () => {}
       });
     } catch (e) { throw new HubError(503, 'AgentHub did not answer: ' + (e?.name === 'TimeoutError' ? 'timeout' : e?.message)); }
     let data = null;
-    try { data = await res.json(); } catch { /* empty body */ }
+    if (res.body) {
+      const reader = res.body.getReader();
+      const chunks = [];
+      let received = 0;
+      try {
+        for (;;) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          received += value.byteLength;
+          if (received > RESPONSE_MAX) throw new HubError(502, 'AgentHub returned too much data');
+          if (value.byteLength) chunks.push(value);
+        }
+        if (received) data = JSON.parse(Buffer.concat(chunks, received).toString('utf8'));
+      } catch (error) {
+        await reader.cancel().catch(() => {});
+        if (error instanceof HubError) throw error;
+      } finally { reader.releaseLock(); }
+    }
     if (!res.ok) throw new HubError(res.status, data?.error?.message ?? data?.message ?? 'AgentHub refused (' + res.status + ')');
     return data;
   }

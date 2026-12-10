@@ -3,15 +3,19 @@ import { safeInventory } from './agent-read.js';
 import { workspaceError } from './workspace-paths.js';
 
 const maxEvents = 2500;
+const maxTips = 500;
+const tipKeys = keys => new Set([...keys].filter(key => typeof key === 'string' && key.length <= 160).slice(0, maxTips));
 const maxReturned = 200;
 const time = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2})$/u;
 const findingEvent = ({ id, title, level }) => ({ id, title, level });
 
 export function createChanges({ file, history, now = Date.now }) {
   const saved = readJsonOr(file, {});
-  let events = saved.events ?? [];
-  let tips = new Set(saved.tips ?? []);
-  let retainedSince = saved.retainedSince ?? now();
+  const prior = Array.isArray(saved.events) ? saved.events : [];
+  let events = prior.slice(-maxEvents);
+  let tips = tipKeys(Array.isArray(saved.tips) ? new Set(saved.tips) : []);
+  let retainedSince = Math.max(saved.retainedSince ?? now(), prior.length > maxEvents ? prior[prior.length - maxEvents - 1].at : 0);
+  if (prior.length > maxEvents || tips.size !== (saved.tips?.length ?? 0)) writeJson(file, { events, tips: [...tips], retainedSince });
 
   function append(additions, nextTips = tips) {
     if (!additions.length && nextTips === tips) return;
@@ -19,6 +23,7 @@ export function createChanges({ file, history, now = Date.now }) {
     const excess = Math.max(0, updated.length - maxEvents);
     const nextRetained = excess ? Math.max(retainedSince, updated[excess - 1].at) : retainedSince;
     const nextEvents = updated.slice(excess);
+    nextTips = tipKeys(nextTips);
     writeJson(file, { events: nextEvents, tips: [...nextTips], retainedSince: nextRetained });
     events = nextEvents;
     tips = nextTips;
@@ -33,9 +38,9 @@ export function createChanges({ file, history, now = Date.now }) {
       ]);
     },
     community(tipsMatched, at = now()) {
-      const current = new Set(tipsMatched.map(tip => tip.key));
+      const current = tipKeys(new Set(tipsMatched.map(tip => tip.key)));
       if (current.size === tips.size && [...current].every(key => tips.has(key))) return;
-      append(tipsMatched.filter(tip => !tips.has(tip.key)).map(tip => ({ ...tip, at, type: 'communityTips' })), current);
+      append(tipsMatched.filter(tip => current.has(tip.key) && !tips.has(tip.key)).map(tip => ({ ...tip, at, type: 'communityTips' })), current);
     },
     read(since, vitals, tasks) {
       const until = now(), start = Date.parse(since);

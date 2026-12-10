@@ -34,7 +34,7 @@ export function createSetAsideJobs({ store, move, finish, emit, signal }) {
                 job.bytes += result.bytes;
               }
             } catch (error) {
-              job.failed.push({ ...item, reason: error.code === 'conflict' || error.code === 'not_found'
+              job.failed.push({ ...item, reason: ['conflict', 'not_found', 'rate_limited'].includes(error.code)
                 ? error.message : 'Kempt could not set this item aside.' });
             }
             job.done++;

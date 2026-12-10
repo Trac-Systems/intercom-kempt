@@ -251,6 +251,11 @@ a.k-card:hover { border-color: var(--dim); }
 .k-never .k-t b, .k-never .k-isize { color: var(--dim); }
 .k-more-row { display: flex; width: 100%; padding: 12px 0 6px; border-top: 1px solid var(--border-soft); color: var(--muted); font-size: 12.5px; }
 .k-more-row:hover { color: var(--text); }
+.k-pager { display: flex; align-items: center; gap: 6px; padding: 8px 0 2px; }
+.k-qlist + .k-pager { padding-left: 16px; padding-right: 16px; }
+.k-pager .k-btn { padding: 0 8px; }
+.k-search { flex: 0 1 200px; height: 28px; font-size: 12.5px; }
+.k-note1 { font-size: 12px; color: var(--muted); }
 .k-actbar { display: flex; align-items: center; gap: 16px; justify-content: space-between; flex-wrap: wrap; }
 .k-actbar b { display: block; font-size: 15px; }
 .k-actbar small { display: block; margin-top: 2px; font-size: 12.5px; }

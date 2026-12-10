@@ -1,3 +1,4 @@
+import { advisoryEvidence } from './intel/advisories.js';
 import { basename } from 'node:path';
 import { hasPrivateText, hasSecretArguments, safeInventory } from './agent-read.js';
 import { describeServer, parseSpec } from './scan/agents.js';
@@ -100,10 +101,10 @@ export function checkMcp(app, { command, args = [], env = [] }) {
     else if (!(app.inventory.packages?.entries ?? []).some(item => item.ecosystem === ecosystem && item.name === name &&
       (!pinned || item.version === version)) && !(app.inventory.agents?.servers ?? []).some(item => item.ecosystem === ecosystem &&
         item.package === name && (!pinned || item.version === version))) reasons.push('Kempt has no local record or safety report for ' + name + '.');
-    const feed = app.intel.status().feeds.find(item => item.name === ecosystem);
+    const feed = app.intel.feed?.(ecosystem) ?? app.intel.status().feeds.find(item => item.name === ecosystem);
     if (!feed?.at || !feed.ok) reasons.push('The current safety list for ' + ecosystem + ' is unavailable.');
     packages.push({ ecosystem, name, version, pinned,
-      advisories: advisories.slice(0, 20).map(({ id, severity, url, malicious }) => safeInventory({ id, severity, url, malicious })) });
+      advisoriesTotal: advisories.length, advisories: advisories.slice(0, 20).map(({ id, severity, url, malicious }) => safeInventory({ id, severity, url, malicious })) });
   }
   return { ...verdict([...new Set(reasons)], stop), packages };
 }
@@ -165,12 +166,13 @@ export async function workdirContext(app, ctx, input) {
       }
       const issues = app.intel.match(pkg.ecosystem, pkg.name, pkg.version).filter(hit => !hit.withdrawn);
       const match = issues.length ? { ecosystem: pkg.ecosystem, name: pkg.name, version: pkg.version, lockfile: path, lockfiles: [path],
-        reports: issues.slice(0, 20).map(({ id, severity, fixed, url }) => ({ id, severity, fixed, url })) } : null;
+        reportsTotal: issues.length,
+        reports: issues.slice(0, 20).map(({ id, severity, fixed, url }) => advisoryEvidence({ id, severity, fixed, url })) } : null;
       checkedPackages.set(key, match);
       if (match) advisories.push(match);
     }
   }, { maxDepth: 3, maxEntries: 1600, maxMs: 1800, onError: () => { truncated = true; } });
   return safeInventory({ workdir, findings: findings.slice(0, 200), packageAdvisories: advisories, lockfiles, registered: items.slice(0, 200),
     processes: processes.slice(0, 100), volume, vitalsAt: app.inventory.vitals?.at ?? null,
-    truncated: truncated || walked.truncated || findings.length > 200 || items.length > 200 || processes.length > 100 });
+    truncated: truncated || advisories.some(row => row.reportsTotal > row.reports.length) || walked.truncated || findings.length > 200 || items.length > 200 || processes.length > 100 });
 }

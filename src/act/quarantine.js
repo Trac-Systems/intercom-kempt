@@ -1,7 +1,7 @@
 // The journal is written before the first move. Payload slots are authoritative
 // after interruption: anything still in a numbered slot remains restorable.
 import { randomUUID } from 'node:crypto';
-import { lstatSync, readdirSync, renameSync } from 'node:fs';
+import { lstatSync, opendirSync, renameSync } from 'node:fs';
 import { lstat, mkdir, realpath, rm, statfs } from 'node:fs/promises';
 import { dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path';
 import { homedir } from 'node:os';
@@ -13,6 +13,8 @@ import { du } from '../walk.js';
 import { quarantineName, volumeAt } from '../volumes.js';
 import { volumeQuarantine } from './volume-quarantine.js';
 
+export const QUARANTINE_LIMIT = 1000;
+const QUEUE_LIMIT = 20;
 const day = 24 * 3600_000;
 export const quietPeriod = 10 * 60_000;
 export const setAsideLimits = { maxMs: 60_000, maxEntries: 3_000_000 };
@@ -72,12 +74,39 @@ export function createQuarantine({ dir, log = () => {}, neverTouch = () => [], r
   dir = resolve(dir);
   const items = new Map();
   const volumeStore = volumeQuarantine({ dir, platform, run, signal, fault, checkDirectory });
-  let queue = Promise.resolve();
-  const serial = job => {
-    const result = queue.then(job);
+  let queue = Promise.resolve(), queued = 0;
+  const maintenance = new Map();
+  const serial = (job, key) => {
+    if (key && maintenance.has(key)) return maintenance.get(key);
+    if (queued >= QUEUE_LIMIT) return Promise.reject(fault('The set-aside queue is full. Try again shortly.', 'rate_limited'));
+    queued++;
+    const result = queue.then(job).finally(() => {
+      queued--;
+      if (key) maintenance.delete(key);
+    });
     queue = result.catch(() => {});
+    if (key) maintenance.set(key, result);
     return result;
   };
+
+  function* journals() {
+    if (!statIfPresentSync(dir)) return;
+    const directory = opendirSync(dir);
+    try {
+      for (let entry; (entry = directory.readSync());) if (idPattern.test(entry.name)) yield entry.name;
+    } finally { directory.closeSync(); }
+  }
+  function full(count = 0) {
+    let reserved = volumeStore.index.size + count;
+    if (reserved > QUARANTINE_LIMIT) return true;
+    for (const id of journals()) if (++reserved > QUARANTINE_LIMIT) return true;
+    return false;
+  }
+  function reserve(count) {
+    if (full(count)) {
+      throw fault('The set-aside catalog is full. Restore or empty existing items before setting aside more.', 'rate_limited');
+    }
+  }
 
   function load(id, root = dir, key) {
     if (!idPattern.test(id)) throw fault('No such set-aside item.', 'not_found');
@@ -112,8 +141,7 @@ export function createQuarantine({ dir, log = () => {}, neverTouch = () => [], r
   function recover() {
     if (!statIfPresentSync(dir)) return;
     checkDirectory(dir);
-    for (const id of readdirSync(dir)) {
-      if (!idPattern.test(id)) continue;
+    for (const id of journals()) {
       try {
         const record = load(id);
         const present = new Set(publish(record).map(slot => slot.index));
@@ -260,6 +288,7 @@ export function createQuarantine({ dir, log = () => {}, neverTouch = () => [], r
     if (!Array.isArray(paths) || !paths.length || paths.length > 50 || !finding || !Number.isSafeInteger(finding.bytes) || finding.bytes < 0) {
       throw fault('This finding has no current size and path information.');
     }
+    reserve(1);
     const catalog = await readDrives();
     createDataDir(dir);
     const device = (await lstat(dir, { bigint: true })).dev;
@@ -297,6 +326,9 @@ export function createQuarantine({ dir, log = () => {}, neverTouch = () => [], r
       groups.set(root, group);
     }
 
+    // Operations are serialized, so these slots stay reserved through journal creation and rollback.
+    reserve(groups.size);
+    volumeStore.reserve([...groups.values()].filter(group => group.drive));
     const records = [];
     const at = now();
     try {
@@ -453,6 +485,9 @@ export function createQuarantine({ dir, log = () => {}, neverTouch = () => [], r
   }
 
   recover();
+  if (full()) {
+    log('The existing set-aside catalog exceeds capacity. All restore records were kept. New set-asides are blocked.');
+  }
   return {
     close: () => queue,
     put: input => serial(async () => {
@@ -474,11 +509,11 @@ export function createQuarantine({ dir, log = () => {}, neverTouch = () => [], r
         const displayPath = typeof path === 'string' && within(platform.home, path, platform.os)
           ? '~' + sep + relative(platform.home, path) : path;
         const item = (finding?.title || 'Set-aside item') + (displayPath ? ' (' + displayPath + ')' : '');
-        const reason = error.code === 'conflict' ? error.message
+        const reason = ['conflict', 'rate_limited'].includes(error.code) ? error.message
           : { ENOENT: 'The path is missing.', EACCES: 'Kempt cannot access the path.',
               EPERM: 'Kempt does not have permission to move it.', EROFS: 'The drive is read-only.', ENOSPC: 'There is no room to save the restore record.' }[error.code]
             ?? 'Kempt could not complete the move.';
-        throw Object.assign(fault(item + ': ' + reason), { newest: expected ? error.newest : undefined, itemPath: path, expected });
+        throw Object.assign(fault(item + ': ' + reason, error.code === 'rate_limited' ? 'rate_limited' : 'conflict'), { newest: expected ? error.newest : undefined, itemPath: path, expected });
       }
     }),
     checkInUse,
@@ -494,7 +529,7 @@ export function createQuarantine({ dir, log = () => {}, neverTouch = () => [], r
       }
       if (before.length) volumeStore.save();
       return JSON.stringify(before) !== JSON.stringify(state());
-    }),
+    }, 'sync'),
     expire: (at, keepDays) => serial(async () => {
       if (!Number.isFinite(at) || !Number.isFinite(keepDays) || keepDays < 0) return 0;
       let freed = 0;
@@ -512,7 +547,7 @@ export function createQuarantine({ dir, log = () => {}, neverTouch = () => [], r
         }
       }
       return freed;
-    }),
+    }, 'expire'),
     list: () => [
       ...[...items.values()].map(item => ({ ...item, paths: [...item.paths], expires: item.at + days() * day })),
       ...[...volumeStore.index.values()].map(row => ({
@@ -529,7 +564,8 @@ export function createQuarantine({ dir, log = () => {}, neverTouch = () => [], r
         bytes += item.bytes;
         oldest = oldest === null ? item.at : Math.min(oldest, item.at);
       }
-      return { count: items.size + volumeStore.index.size, bytes, oldest };
+      return { count: items.size + volumeStore.index.size, bytes, oldest, capacity: QUARANTINE_LIMIT,
+        full: full(1) };
     },
   };
 }

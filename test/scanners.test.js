@@ -153,3 +153,67 @@ test('wallets: unencrypted key files and recovery phrases (opt-in)', async () =>
     assert.ok(!JSON.stringify(r).includes('abandon abandon'));
   } finally { home.done(); }
 });
+
+test('extension scans keep detection outside retained rows and report profile and report limits', async () => {
+  const home = tempHome();
+  try {
+    const ctx = ctxFor(home, 'linux');
+    const reports = Array.from({ length: 30 }, (_, index) => ({ id: 'report-' + index }));
+    const chrome = '.config/google-chrome';
+    const names = Object.fromEntries(Array.from({ length: 51 }, (_, i) => ['Profile ' + i, { name: i === 0 ? [] : 'Profile ' + i }]));
+    home.file(join(chrome, 'Local State'), JSON.stringify({ profile: { info_cache: names } }));
+    const id = 'a'.repeat(32);
+    home.file(join(chrome, 'Profile 0', 'Extensions', id, '1.0', 'manifest.json'),
+      JSON.stringify({ name: 'Fixture extension', manifest_version: [], permissions: ['proxy', 'proxy'], optional_permissions: ['proxy'] }));
+    const firefox = '.mozilla/firefox';
+    home.file(join(firefox, 'profiles.ini'), Array.from({ length: 31 }, (_, i) => '[Profile' + i + ']\nPath=p-' + i + '\n').join(''));
+    const addons = Array.from({ length: 501 }, (_, i) => ({ type: 'extension', id: 'ff-' + i, version: '1.0',
+      userPermissions: { permissions: ['proxy', 'proxy'] } }));
+    home.file(join(firefox, 'p-0', 'extensions.json'), JSON.stringify({ addons }));
+    home.file('.vscode/extensions/fixture/package.json', '{"publisher":"fixture","name":"extension","version":"1.0"}');
+    home.file('.vscode/extensions/extensions.json', '[{"identifier":{"id":"fixture.extension"},"metadata":{"source":[],"installedTimestamp":[]}}]');
+    ctx.intel = { match: (_ecosystem, key) => [id, 'ff-500', 'fixture.extension'].includes(key) ? reports : [] };
+    const result = await runScanner(extensions, ctx);
+    assert.equal(result.ok, true, result.error);
+    const chromium = result.inventory.browsers.find(row => row.browser === 'Chrome');
+    assert.equal(chromium.profilesTotal, 51);
+    assert.equal(chromium.profilesTruncated, true);
+    assert.equal(chromium.extensions[0].mv, undefined);
+    assert.deepEqual(chromium.extensions[0].risky, ['proxy']);
+    const combined = result.inventory.browsers.find(row => row.browser === 'Firefox');
+    assert.equal(combined.extensions.length, 500);
+    assert.equal(combined.extensionsTotal, 501);
+    assert.equal(combined.profilesTotal, 31);
+    assert.equal(combined.profilesTruncated, true);
+    assert.deepEqual(combined.extensions[0].risky, ['proxy']);
+    assert.equal(result.inventory.editors[0].extensions[0].installedAt, undefined);
+    for (const reported of [id, 'ff-500', 'fixture.extension']) {
+      const match = result.findings.find(finding => finding.expert.id === reported);
+      assert.equal(match.expert.reports.length, 25);
+      assert.equal(match.expert.reportsTotal, 30);
+    }
+  } finally { home.done(); }
+});
+
+test('MCP observations keep detection beyond the retained inventory and bound credential and advisory evidence', async () => {
+  const home = tempHome();
+  try {
+    const ctx = ctxFor(home, 'linux');
+    const servers = Object.fromEntries(Array.from({ length: 200 }, (_, index) => ['server-' + index, { command: 'node' }]));
+    const sensitive = Object.fromEntries(Array.from({ length: 51 }, (_, i) => ['FIXTURE_API_KEY_' + i, FAKE_GENERIC]));
+    servers.fixture = { command: 'npx', args: ['fixture@1.0.0'], env: sensitive };
+    home.file('.cursor/mcp.json', JSON.stringify({ mcpServers: servers }));
+    ctx.intel = { match: () => Array.from({ length: 25 }, (_, i) => ({ id: 'report-' + i, severity: 'high' })) };
+    const result = await runScanner(agents, ctx);
+    assert.equal(result.ok, true, result.error);
+    assert.equal(result.inventory.serversTotal, 201);
+    assert.equal(result.inventory.servers.length, 200);
+    const credential = result.findings.find(finding => finding.kind === 'secret' && finding.expert.server === 'fixture');
+    const advisory = result.findings.find(finding => finding.kind === 'advisory' && finding.expert.server === 'fixture');
+    assert.equal(credential.expert.found.length, 50);
+    assert.equal(credential.expert.foundTotal, 51);
+    assert.equal(advisory.expert.advisories.length, 20);
+    assert.equal(advisory.expert.advisoriesTotal, 25);
+    assert.ok(!JSON.stringify(result).includes(FAKE_GENERIC));
+  } finally { home.done(); }
+});

@@ -5,6 +5,22 @@ import { findSecrets } from '../secretlike.js';
 import { findingId, short } from '../findings.js';
 import { decodeJson, driveHealthReport, platformQuery, readVolumes, scanSetting } from '../volumes.js';
 
+const STORED_VOLUMES = 500;
+const VOLUME_PAGE = 50;
+const REMEMBERED_DISCONNECTED = 200;
+
+export function boundVitals(inventory, { limit = VOLUME_PAGE, cursor = 0 } = {}) {
+  if (!inventory) return inventory;
+  const volumes = Array.isArray(inventory.volumes) ? inventory.volumes : [];
+  limit = Math.min(limit, STORED_VOLUMES);
+  const total = Math.max(volumes.length, Number.isSafeInteger(inventory.volumesTotal) ? inventory.volumesTotal : 0);
+  const top = Array.isArray(inventory.topMemoryUsers) ? inventory.topMemoryUsers : null;
+  return { ...inventory, volumes: volumes.slice(cursor, cursor + limit), volumesTotal: total,
+    volumesNext: cursor + limit < Math.min(volumes.length, STORED_VOLUMES) ? cursor + limit : null,
+    ...(total > STORED_VOLUMES ? { volumesTruncated: true } : {}),
+    topMemoryUsers: top?.slice(0, 10) ?? null, topMemoryUsersTotal: Math.max(top?.length ?? 0, inventory.topMemoryUsersTotal ?? 0) };
+}
+
 const minute = 60_000;
 const hour = 60 * minute;
 const sampleInterval = 5 * minute;
@@ -21,7 +37,7 @@ async function query(ctx, command, args, timeout) {
   return result?.code === 0 ? result : null;
 }
 
-export async function memoryUsers(ctx) {
+export async function memoryUsers(ctx, counts) {
   const windows = ctx.platform.os === 'win32';
   const report = windows ? await query(ctx, 'powershell', ['memory_users'], 3000)
     : await query(ctx, 'ps', ['-axo', 'rss=,comm='], 1500);
@@ -41,6 +57,7 @@ export async function memoryUsers(ctx) {
     group.processes++;
     programs.set(label, group);
   }
+  if (counts) counts.total = programs.size;
   return [...programs.values()].sort((a, b) => b.bytes - a.bytes || a.name.localeCompare(b.name)).slice(0, 10);
 }
 
@@ -217,7 +234,9 @@ function memoryFinding(ctx, memory, at) {
 
 function connectionHistory(ctx, disk, at) {
   const cache = cacheFor(ctx);
-  const known = new Map((ctx.memo?.get('externalVolumes') ?? cache.externalVolumes ?? []).map(volume => [volume.key, volume]));
+  const saved = ctx.memo?.get('externalVolumes') ?? cache.externalVolumes;
+  const known = new Map((Array.isArray(saved) ? saved : []).filter(volume => typeof volume?.key === 'string' && typeof volume.label === 'string')
+    .map(volume => [volume.key, volume]));
   for (const volume of disk.volumes) {
     const { key, external } = volume;
     if (!external) { known.delete(key); continue; }
@@ -230,9 +249,12 @@ function connectionHistory(ctx, disk, at) {
   for (const volume of known.values()) {
     if (!current.has(volume.key) && disk.complete) volume.disconnectedAt ??= at;
   }
-  cache.externalVolumes = [...known.values()];
+  const recent = [...known.values()].sort((a, b) => b.lastSeen - a.lastSeen || a.key.localeCompare(b.key));
+  const mounted = recent.filter(volume => current.has(volume.key)).slice(0, STORED_VOLUMES - REMEMBERED_DISCONNECTED);
+  const disconnected = recent.filter(volume => !current.has(volume.key));
+  cache.externalVolumes = [...mounted, ...disconnected.slice(0, REMEMBERED_DISCONNECTED)];
   ctx.memo?.set('externalVolumes', cache.externalVolumes);
-  return known;
+  return { known, overflow: recent.length - cache.externalVolumes.length };
 }
 
 export default {
@@ -240,12 +262,13 @@ export default {
   async run(ctx) {
     const at = Date.now();
     const cache = cacheFor(ctx);
+    const userCounts = {};
     const users = !cache.memoryUsers || at - cache.memoryUsers.at >= sampleInterval ?
-      memoryUsers(ctx).then(items => { cache.memoryUsers = { at, items }; }) : null;
+      memoryUsers(ctx, userCounts).then(items => { cache.memoryUsers = { at, items, total: userCounts.total ?? 0 }; }) : null;
     const [disk, memory] = await Promise.all([readVolumes(ctx, { health: true }), readMemory(ctx, at), users]);
     ctx.observeDrives?.(disk, at);
     const findings = [];
-    const known = connectionHistory(ctx, disk, at);
+    const { known, overflow } = connectionHistory(ctx, disk, at);
     const volumes = disk.volumes.map(({ drives, ...volume }) => {
       const { key, mount, label, total, free } = volume;
       if (!Number.isFinite(total)) return { ...volume, ttfHours: null };
@@ -288,7 +311,7 @@ export default {
         title: report.title.slice(0, 80), detail: report.title + '. Back up this drive now. ' +
           [report.labels, report.paths.map(path => pathLabel(path, ctx.platform.home)).join(', '),
             report.capacities.map(bytesLabel).join(', '), 'checked ' + dateLabel(at, at)].filter(Boolean).join(' · ') + '.',
-        paths: report.paths, expert: report });
+        paths: report.paths, pathsTotal: report.pathsTotal, expert: report });
     }
     const health = disk.volumes.filter(volume => volume.health === 'unknown').map(volume => ({
       area: 'drive health', source: volume.label, state: 'unsupported', note: ctx.platform.os === 'linux'
@@ -301,7 +324,10 @@ export default {
 
     const mem = memory ? memoryFinding(ctx, memory, at) : null;
     if (mem?.finding) findings.push(mem.finding);
-    return { findings, inventory: { volumes, memory: mem?.values ?? null, topMemoryUsers: cache.memoryUsers?.items ?? null, topMemoryUsersAt: cache.memoryUsers?.at, at }, coverage: [
+    const inventory = boundVitals({ volumes, memory: mem?.values ?? null, topMemoryUsers: cache.memoryUsers?.items ?? null,
+      topMemoryUsersTotal: cache.memoryUsers?.total, topMemoryUsersAt: cache.memoryUsers?.at, at }, { limit: STORED_VOLUMES });
+    return { findings, inventory, coverage: [
+      ...(overflow ? [{ area: 'disk', source: 'External drive history', state: 'skipped', note: overflow + ' drive records exceeded history retention.' }] : []),
       { area: 'disk', source: 'Local volumes', state: disk.complete && volumes.length && !disk.missed ? 'ok' : volumes.length ? 'skipped' : 'no-access',
         note: disk.complete && !disk.missed ? '' : 'Some drives could not be checked.' },
       { area: 'memory', source: 'Programs using memory', state: cache.memoryUsers?.items ? 'ok' : 'no-access',

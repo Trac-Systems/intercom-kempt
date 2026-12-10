@@ -1,5 +1,7 @@
 // In-browser fake of every Kempt tool (#mock, ?mock=1 calm machine, ?mock=alarm machine with an alarm, ?mock=first
-// first run, ?mock=standalone no AgentHub: tasks become "copy request", community off, no other computers).
+// first run, ?mock=standalone no AgentHub: tasks become "copy request", community off, no other computers,
+// ?mock=many a machine with long lists: 600 findings, 80 drives, 300 set-aside items, 60 computers, 300 agents,
+// 500 tasks, 500 tips). Lists answer in pages with the production limits (src/tools.js, src/list-page.js).
 // Invented data only: names, paths, packages and numbers are made up; no key or seed values anywhere.
 import { ApiError, mockMode } from './api.js';
 import { dayMonth } from './lib/fmt.js';
@@ -8,7 +10,8 @@ const NOW = Date.now();
 const MIN = 60_000, H = 3600_000, D = 24 * H, WEEK = 7 * D;
 const GB = 1e9, MB = 1e6;
 const HOME = '/Users/mira';
-const mode = mockMode === 'alarm' ? 'alarm' : mockMode === 'first' ? 'first' : mockMode === 'agentoff' ? 'agentoff' : 'calm';
+const many = mockMode === 'many';
+const mode = mockMode === 'alarm' || many ? 'alarm' : mockMode === 'first' ? 'first' : mockMode === 'agentoff' ? 'agentoff' : 'calm';
 const standalone = mockMode === 'standalone';
 const HUB = 'http://127.0.0.1:7400/#';
 const driveKeys = { main: '0123456789a0', work: '0123456789a1', backup: '0123456789a2', usb: '0123456789a3' };
@@ -325,6 +328,65 @@ if (mode === 'first') {
   vitals.volumes = vitals.volumes.slice(0, 1);
 }
 
+
+// ---------- ?mock=many: long lists, so every screen shows its window, pager and totals ----------
+const pick = (list, i) => list[i % list.length];
+if (many) {
+  const words = ['atlas', 'birch', 'cedar', 'delta', 'ember', 'fjord', 'grove', 'harbor', 'iris', 'juniper', 'kelp', 'lumen'];
+  // 150 more programs, so Resources pages its program lists (40 a page) with the true total.
+  for (let i = 0; i < 150; i++) {
+    memoryPrograms.push(memoryProgram('bundle:many-' + i, 'Tool ' + (i + 1), '/Applications/Tool ' + (i + 1) + '.app', (150 - i) * 4 * MB, 0.1, 1, [[20000 + i, 'Tool ' + (i + 1), 'main', (150 - i) * 4 * MB, 0.1]]));
+    diskPrograms.push(diskProgram('bundle:many-' + i, 'Tool ' + (i + 1), [['install', '/Applications/Tool ' + (i + 1) + '.app', (150 - i) * 20 * MB, false]]));
+  }
+  memoryUsage.total = memoryPrograms.length; diskUsage.total = diskPrograms.length;
+  const safetyKinds = [['advisory', 'packages'], ['secret', 'secrets'], ['extension', 'extensions'], ['mcp-server', 'agents'], ['startup', 'startup'], ['wallet', 'wallets']];
+  const spaceKinds = ['build-output', 'build-output', 'build-output', 'cache', 'log', 'backup', 'agent-history'];
+  for (let i = 0; i < 420; i++) {
+    const [kind, scanner] = pick(safetyKinds, i);
+    const level = i < 40 ? 'alarm' : i < 240 ? 'warn' : 'info';
+    findings.push({ id: scanner + ':' + kind + ':many' + i, scanner, kind, level, group: 'safety', ignored: i >= 400,
+      title: (level === 'alarm' ? 'Urgent: ' : '') + pick(words, i) + '-' + i + ' needs a look (' + kind + ')', detail: 'Generated row ' + (i + 1) + ' of the long-list preview.',
+      paths: [HOME + '/code/' + pick(words, i) + '-' + i + '/package-lock.json'], bytes: 0, actions: [], since: NOW - (i + 1) * H, fix: 'Update ' + pick(words, i) + ' to a fixed version.' });
+  }
+  for (let i = 0; i < 180; i++) {
+    const kind = pick(spaceKinds, i);
+    findings.push(space('many' + i, kind, 'Old ' + kind.replace('-', ' ') + ' in ' + pick(words, i) + '-' + i, 'Last used ' + (30 + i) + ' days ago',
+      HOME + '/code/' + pick(words, i) + '-' + i + '/' + (kind === 'cache' ? '.cache' : kind === 'log' ? 'debug.log' : 'build'), (50 + (i * 37) % 900) * MB, 30 + i));
+  }
+  for (let i = 0; i < 76; i++) {
+    vitals.volumes.push({ key: (0x0123456789c0 + i).toString(16).padStart(12, '0'), mount: i % 4 === 3 ? null : '/Volumes/Disk ' + (i + 1), lastMount: '/Volumes/Disk ' + (i + 1),
+      label: 'Disk ' + (i + 1), external: true, connected: i % 4 !== 3, health: 'healthy', scan: i % 5 === 0 ? null : i % 2 === 0,
+      total: (128 + i * 16) * GB, free: (40 + i * 3) * GB, used: (88 + i * 13) * GB, ttfHours: null, ...(i % 4 === 3 ? { disconnectedAt: NOW - i * H } : {}) });
+  }
+  for (let i = 0; i < 300; i++) {
+    quarantine.push({ id: 'qm' + i, at: NOW - (i + 1) * H, title: pick(words, i) + '-' + i + '/node_modules', paths: [HOME + '/code/' + pick(words, i) + '-' + i + '/node_modules'],
+      bytes: (100 + i) * MB, expires: NOW + (14 * D) - (i + 1) * H, findingId: 'garbage:build-output:qm' + i, kind: 'build-output' });
+  }
+  for (let i = 0; i < 58; i++) {
+    machines.push({ id: 'm-many' + i, name: pick(words, i) + '-pc-' + i, os: pick(['win32', 'linux', 'darwin'], i), lastSeen: NOW - (i % 7 === 0 ? 3 * H : 5 * MIN),
+      summary: { verdict: pick(['ok', 'warn', 'alarm'], i), counts: { alarm: i % 3 === 2 ? 1 : 0, warn: i % 3, info: 4 },
+        disks: Array.from({ length: 9 }, (_, d) => ({ label: 'Drive ' + (d + 1), freeBytes: (50 + d) * GB, totalBytes: 512 * GB, external: d > 0, connected: true })),
+        alerts: Array.from({ length: 12 }, (_, a) => ({ key: 'alert:' + i + ':' + a, level: a ? 'warn' : 'alarm', title: 'Alert ' + (a + 1) + ' on ' + pick(words, i) })),
+        memory: { pressure: pick(['ok', 'high'], i) }, scannedAt: NOW - 6 * MIN } });
+  }
+  for (let i = 0; i < 300; i++) agents['Agent ' + (i + 1)] = { name: 'Agent ' + (i + 1), client: 'helper-' + (i + 1), lastSeen: NOW - (i + 1) * 7 * MIN, first: NOW - 30 * D };
+  for (let i = 0; i < 496; i++) {
+    const state = pick(['done', 'done', 'failed', 'cancelled', 'sent', 'working', 'done'], i);
+    tasks.push({ id: 't-m' + i, findingIds: ['secrets:secret:many' + (i % 40)], title: 'Fix ' + pick(words, i) + ' (' + (i + 1) + ')', state, createdAt: NOW - (i + 1) * 20 * MIN,
+      updatedAt: NOW - (i + 1) * 20 * MIN, sentVia: 'agenthub', ...(state === 'done' ? { outcome: 'fixed', verifiedAt: NOW - i * 20 * MIN, perFinding: {} } : {}) });
+  }
+  for (let i = 0; i < 60; i++) proposals.push({ id: 'pm' + i.toString(16).padStart(10, '0'), findingId: 'garbage:build-output:many' + (i * 7), action: 'set_aside', by: 'Agent ' + (i + 1), note: '', at: NOW - (i + 1) * H, state: 'open' });
+  for (let i = 0; i < 496; i++) {
+    community.tips.push({ key: 'npm/' + pick(words, i) + '-' + i + '@1.0.' + i, kind: pick(['malicious-package', 'compromised-extension', 'malicious-mcp', 'incident'], i),
+      title: pick(words, i) + '-' + i + ' reported by the community', at: NOW - (i + 1) * H, matches: i % 50 === 0, checkable: i % 9 !== 0,
+      author: { key: 'au' + i, reputation: (i % 9) - 3 }, myVerdict: i % 3 ? null : 'confirmed', verdicts: [] });
+  }
+  for (let i = 0; i < 60; i++) community.gaps.push({ gap: 'Thing ' + (i + 1) + ' Kempt cannot check', count: 1 + (i % 4) });
+  for (let i = 0; i < 400; i++) coverage.push({ scanner: pick(['garbage', 'packages', 'extensions', 'agents'], i), area: 'Folder ' + (i + 1), source: '~/code/' + pick(words, i) + '-' + i, state: pick(['ok', 'ok', 'skipped', 'no-access'], i), note: i % 4 >= 2 ? 'Generated gap ' + (i + 1) : '' });
+  for (let i = 0; i < 40; i++) feeds.push({ name: 'feed-' + (i + 1), at: NOW - i * H, records: 100 + i, bytes: MB, ok: true });
+  for (let i = 0; i < 120; i++) settings.neverTouch.push(HOME + '/keep/' + pick(words, i) + '-' + i);
+}
+
 // ---------- events ----------
 const subs = new Set();
 let revision = 1;
@@ -348,6 +410,7 @@ function startJob(ids) {
   const items = [...new Set(ids)].map(id => { const f = findings.find(x => x.id === id); return { findingId: id, title: f?.title ?? id, path: f?.paths?.[0] ?? '' }; });
   const job = { jobId: 'job-' + Math.random().toString(36).slice(2, 10), kind: 'set_aside', done: 0, total: items.length, bytes: 0, current: items[0] ? { title: items[0].title, path: items[0].path } : null, failed: [], finished: false };
   jobs.set(job.jobId, job);
+  while (jobs.size > LIMITS.jobs) jobs.delete(jobs.keys().next().value);
   activeJob = job;
   let i = 0;
   const step = () => {
@@ -410,7 +473,27 @@ const rank = l => ['alarm', 'warn', 'info', 'ok'].indexOf(l);
 const sorted = list => list.slice().sort((a, b) => rank(a.level) - rank(b.level) || (b.bytes || 0) - (a.bytes || 0) || a.title.localeCompare(b.title));
 const shown = () => sorted(findings.filter(f => !f.ignored));
 function summary() { return { count: quarantine.length, bytes: quarantine.reduce((n, x) => n + x.bytes, 0), oldest: quarantine.length ? Math.min(...quarantine.map(x => x.at)) : null }; }
-function addStat(field, n) { if (!(n > 0)) return; const w = weekOf(Date.now()); stats.weeks[w] ??= { freed: 0, setAside: 0, restored: 0, issues: 0, fixed: 0, alarms: 0 }; stats.weeks[w][field] += n; stats.all[field] += n; }
+function addStat(field, n) {
+  if (!(n > 0)) return;
+  const w = weekOf(Date.now());
+  stats.weeks[w] ??= { freed: 0, setAside: 0, restored: 0, issues: 0, fixed: 0, alarms: 0 };
+  stats.weeks[w][field] += n; stats.all[field] += n;
+  for (const k of Object.keys(stats.weeks).map(Number).sort((a, b) => a - b).slice(0, -LIMITS.weeks)) delete stats.weeks[k];
+}
+/** Drives as status and vitals send them: 50 per page with the full count (src/scan/vitals.js boundVitals). */
+function vitalsPage(a) {
+  const p = page(vitals.volumes, a, 50, 50);
+  return { ...vitals, volumes: p.rows, volumesTotal: p.total, volumesNext: p.next };
+}
+/** Community tips and gaps, each paged with its own cursor (src/community.js pageView). */
+function communityPage(a) {
+  if (!community.on) return { ...community, tips: [], tipsTotal: 0, tipsNext: null, gaps: [], gapsTotal: 0, gapsNext: null };
+  const tips = page(community.tips, { limit: a.limit, cursor: a.tipsCursor ?? a.cursor });
+  const open = page(community.tips.filter(t => !t.myVerdict || t.myVerdict === 'unsure'), { limit: a.limit, cursor: a.openTipsCursor ?? a.cursor });
+  const gaps = page(community.gaps, { limit: a.limit, cursor: a.gapsCursor ?? a.cursor });
+  return { ...community, tips: tips.rows, tipsTotal: tips.total, tipsNext: tips.next, openTips: open.rows, openTipsTotal: open.total, openTipsNext: open.next,
+    gaps: gaps.rows, gapsTotal: gaps.total, gapsNext: gaps.next };
+}
 function statsSummary() {
   const w = weekOf(Date.now());
   const empty = { freed: 0, setAside: 0, restored: 0, issues: 0, fixed: 0, alarms: 0 };
@@ -423,9 +506,10 @@ function status() {
   let reclaimable = 0;
   for (const f of shown()) { if (counts[f.level] !== undefined) counts[f.level]++; if (f.group === 'space' && f.actions.some(a => a.id === 'quarantine')) reclaimable += f.bytes; }
   return {
-    running: true, version: '0.2.3', machine: { name: 'mira-mbp', os: 'darwin', release: '25.6.0', arch: 'arm64', memory: vitals.memory.total, home: HOME },
-    counts, reclaimable, verdict: counts.alarm ? 'alarm' : counts.warn ? 'warn' : 'ok', vitals: mode === 'first' ? null : vitals, scans, scanning,
-    intel: { feeds, indicators: 1 }, quarantine: summary(), agents: Object.values(agents).map(a => ({ name: a.name, lastSeen: a.lastSeen })),
+    running: true, version: '0.2.4', machine: { name: 'mira-mbp', os: 'darwin', release: '25.6.0', arch: 'arm64', memory: vitals.memory.total, home: HOME },
+    counts, reclaimable, verdict: counts.alarm ? 'alarm' : counts.warn ? 'warn' : 'ok', vitals: mode === 'first' ? null : vitalsPage({}), scans, scanning,
+    intel: { feeds, indicators: 1 }, quarantine: summary(), agents: Object.values(agents).sort((x, y) => (y.lastSeen ?? 0) - (x.lastSeen ?? 0)).slice(0, 6).map(a => ({ name: a.name, lastSeen: a.lastSeen })),
+    agentsTotal: Object.keys(agents).length, alerts: [], alertsTotal: 0,
     proposals: proposals.filter(p => p.state === 'open').length, port: 7461,
     tasks: { open: tasks.filter(t => ['queued', 'sent', 'working'].includes(t.state)).length },
     computers: machines.length, computersWarn: machines.filter(m => Date.now() - m.lastSeen > H).length,
@@ -464,19 +548,54 @@ const registrations = mode === 'first' ? [] : [
   { id: 'demo-watcher', kind: 'watcher', agent: 'Codex', pid: 18342, purpose: 'Refresh the preview while editing',
     keepUntil: new Date(NOW + D).toISOString(), keepWhile: 'session', session: 'demo-session', createdAt: NOW - 2 * H, state: 'kept' },
 ];
+if (many) for (let i = 0; i < 120; i++) registrations.push({ id: 'reg-many-' + i, kind: 'folder', agent: 'Agent ' + ((i % 30) + 1), path: HOME + '/tmp/agent-made-' + i,
+  purpose: 'Scratch folder ' + (i + 1), keepUntil: new Date(NOW + (i % 3 ? D : -D)).toISOString(), createdAt: NOW - i * H, state: i % 3 ? 'kept' : 'expired' });
 const mockId = () => Math.random().toString(16).slice(2, 14);
 let mockCaller = 'Codex';
 const mockSessions = new Set(['demo-session']);
 
+// ---------- production limits (src/list-page.js, src/tools.js, src/app.js, src/registrations.js) ----------
+export const LIMITS = { sessions: 3000, agents: 500, registrations: 2500, registrationsPerAgent: 500, openProposals: 200, proposals: 1000,
+  liveTasks: 200, closedTasks: 1000, jobs: 20, setAside: 500, taskFindings: 200, roots: 50, neverTouch: 500, driveKeys: 500, weeks: 104 };
+/** One page: limit 1..max (default `fallback`), cursor an offset; answers rows, total and the next cursor or null. */
+function page(rows, a, fallback = 50, max = 100) {
+  const limit = a.limit ?? fallback, cursor = a.cursor ?? 0;
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > max || !Number.isSafeInteger(cursor) || cursor < 0) fail('invalid_argument', 'Invalid list limit or cursor.');
+  return { rows: rows.slice(cursor, cursor + limit), total: rows.length, next: cursor + limit < rows.length ? cursor + limit : null };
+}
+const countBy = (rows, key, init = {}) => rows.reduce((o, r) => { o[r[key]] = (o[r[key]] ?? 0) + 1; return o; }, { ...init });
+const OPEN_TASK = ['queued', 'sent', 'working'];
+const PAGING = ['limit', 'cursor'];
+// Fields each tool accepts, like the server: anything else is refused, and only these reach the tool.
+const ARGS = {
+  all_findings: ['group', 'level', 'ignored', 'kinds', ...PAGING], findings: ['level', 'group', ...PAGING], tasks: ['state', 'all', ...PAGING],
+  quarantine_list: PAGING, quarantine: PAGING, machines: PAGING, vitals: PAGING, registered: ['mine', 'state', ...PAGING],
+  coverage: ['scanner', 'state', ...PAGING], agents: ['query', 'open', 'proposalLimit', 'proposalCursor', ...PAGING], proposals: ['open', ...PAGING],
+  community: ['tipsCursor', 'gapsCursor', 'openTipsCursor', ...PAGING], indicators: PAGING,
+  propose: ['findingId', 'action', 'note'], register: ['kind', 'path', 'pid', 'purpose', 'keepUntil', 'keepWhile', 'session', 'bytes'],
+  community_done: ['summary', 'posted', 'replied', 'verdicts'], set_aside_many: ['ids'], task_create: ['findingIds', 'note', 'machine'],
+};
+function strict(name, a) {
+  const allowed = ARGS[name];
+  if (!allowed) return a;
+  for (const k of Object.keys(a)) if (!allowed.includes(k)) fail('invalid_argument', 'Unknown field: ' + k);
+  return Object.fromEntries(allowed.filter(k => a[k] !== undefined).map(k => [k, a[k]]));
+}
+const trimMap = (obj, max, by) => { const keys = Object.keys(obj); if (keys.length <= max) return; for (const k of keys.sort((x, y) => by(obj[x]) - by(obj[y])).slice(0, keys.length - max)) delete obj[k]; };
+
 const TOOLS = {
-  vitals: () => mode === 'first' ? null : vitals,
-  usage: ({ kind, limit = 20 }) => {
+  vitals: (a = {}) => mode === 'first' ? null : vitalsPage(a),
+  usage: ({ kind, limit = 20, cursor = 0 }) => {
     if (kind !== 'memory' && kind !== 'disk') fail('invalid_argument', 'Invalid kind');
+    if (limit > 100) fail('invalid_argument', 'limit must be at most 100');
     const data = mode === 'first' ? null : kind === 'memory' ? memoryUsage : diskUsage;
+    const all = data?.programs ?? [];
+    const start = Math.min(Math.max(0, cursor), all.length);
     return { kind, at: data?.at ?? null, total: data?.total ?? 0, partial: !!data?.partial, stale: false,
       ...(kind === 'memory' ? { bytesEstimated: true, note: data?.note ?? '' } : {}),
+      cursor: start, next: start + limit < all.length ? start + limit : null, listed: all.length, topBytes: all[0]?.bytes ?? null,
       // `history` stays in the list rows so the page can draw a 24 h sparkline per row (backend: see REPORT-UI2).
-      programs: (data?.programs ?? []).slice(0, limit).map(({ top, components, ...row }) => row) };
+      programs: all.slice(start, start + limit).map(({ top, components, ...row }) => row) };
   },
   program: ({ id }) => {
     const memory = mode !== 'first' && memoryPrograms.find(program => program.id === id);
@@ -486,14 +605,17 @@ const TOOLS = {
     return { id, name: memory?.name ?? disk.name, memory: memory ? { ...memory, at: usageAt, stale: false, ...(browser ? { browser } : {}) } : null,
       disk: disk ? { ...disk, at: diskUsage.at } : null };
   },
-  quarantine: () => ({ items: quarantine.map(({ finding, ...x }) => ({ ...x, restorable: true })), summary: summary() }),
-  proposals: () => ({ proposals: proposals.filter(proposal => proposal.by === mockCaller).slice().reverse() }),
+  quarantine: a => { const p = page(quarantine, a); return { items: p.rows.map(({ finding, ...x }) => ({ ...x, restorable: true })), total: p.total, next: p.next, summary: summary() }; },
+  proposals: a => { const p = page(proposals.filter(x => x.by === mockCaller && (a.open === undefined || (x.state === 'open') === a.open)).slice().reverse(), a); return { proposals: p.rows, total: p.total, next: p.next }; },
   register: a => {
+    if (registrations.length >= LIMITS.registrations || registrations.filter(r => r.agent === mockCaller).length >= LIMITS.registrationsPerAgent) fail('conflict', 'Kempt keeps at most 2,500 registered items.');
     const row = { ...a, id: mockId(), agent: mockCaller, createdAt: Date.now(), state: 'kept', keepUntil: a.keepUntil ?? new Date(Date.now() + 30 * D).toISOString() };
     registrations.unshift(row); emit('registered'); return row;
   },
-  registered: a => ({ items: registrations.filter(item => !a.mine || item.agent === mockCaller).map(item =>
-    ({ ...item, findingId: findings.some(f => f.id === item.findingId) ? item.findingId : undefined })) }),
+  registered: a => {
+    const p = page(registrations.filter(item => (!a.mine || item.agent === mockCaller) && (!a.state || item.state === a.state)), a);
+    return { items: p.rows.map(item => ({ ...item, findingId: findings.some(f => f.id === item.findingId) ? item.findingId : undefined })), total: p.total, next: p.next };
+  },
   unregister: ({ id }) => {
     const index = registrations.findIndex(row => row.id === id);
     if (index < 0) return fail('not_found', 'No such registration');
@@ -516,20 +638,30 @@ const TOOLS = {
   changes: ({ since }) => {
     const from = Date.parse(since);
     return { since: from, through: Date.now(), retainedSince: NOW - 7 * D, truncated: false,
-      newFindings: shown().filter(f => f.since > from).map(f => ({ id: f.id, title: f.title, level: f.level, at: f.since })), clearedFindings: [],
+      newFindings: shown().filter(f => f.since > from).slice(0, 200).map(f => ({ id: f.id, title: f.title, level: f.level, at: f.since })), clearedFindings: [],
       disk: mode !== 'first' && vitals.at > from ? vitals.volumes.map(v => ({ at: vitals.at, mount: v.mount, label: v.label, from: v.trend?.since, freeBytesChange: v.trend?.freeBytesChange, freeBytes: v.free })) : [],
-      newTasks: tasks.filter(t => t.createdAt > from).map(t => ({ id: t.id, title: t.title, state: t.state, createdAt: t.createdAt, at: t.createdAt })), communityTips: [] };
+      newTasks: tasks.filter(t => t.createdAt > from).slice(0, 200).map(t => ({ id: t.id, title: t.title, state: t.state, createdAt: t.createdAt, at: t.createdAt })), communityTips: [] };
   },
   context: ({ workdir }) => ({
-    workdir, findings: shown().filter(f => (f.paths ?? []).some(path => path === workdir || path.startsWith(workdir + '/'))),
+    workdir, findings: shown().filter(f => (f.paths ?? []).some(path => path === workdir || path.startsWith(workdir + '/'))).slice(0, 200),
     packageAdvisories: [], lockfiles: [], processes: [],
-    registered: registrations.filter(item => item.path === workdir || item.path?.startsWith(workdir + '/')),
+    registered: registrations.filter(item => item.path === workdir || item.path?.startsWith(workdir + '/')).slice(0, 200),
     volume: mode === 'first' ? null : vitals.volumes[workdir.startsWith('/Volumes/Work') ? 1 : 0], vitalsAt: mode === 'first' ? null : vitals.at, truncated: false,
   }),
   status,
-  findings: a => { const all = shown().filter(f => (!a.level || f.level === a.level) && (!a.group || f.group === a.group)); return { total: all.length, findings: all.slice(0, a.limit ?? 50).map(brief) }; },
+  findings: a => { const p = page(shown().filter(f => (!a.level || f.level === a.level) && (!a.group || f.group === a.group)), a, 50, 200); return { findings: p.rows.map(brief), total: p.total, next: p.next }; },
   finding: a => findings.find(f => f.id === a.id) ?? fail('not_found', 'No such finding'),
-  all_findings: () => ({ findings: sorted(findings) }),
+  all_findings: a => {
+    const all = findings.filter(f => !a.group || f.group === a.group);
+    const counts = { ...countBy(all.filter(f => !f.ignored && f.level !== 'ok'), 'level', { alarm: 0, warn: 0, info: 0 }), ignored: all.filter(f => f.ignored).length };
+    const base = sorted(all).filter(f => (!a.level || f.level === a.level) && (a.ignored === undefined || !!f.ignored === a.ignored));
+    const kindCounts = countBy(base, 'kind', {});
+    const kindBytes = {};
+    for (const f of base) kindBytes[f.kind] = (kindBytes[f.kind] ?? 0) + (f.bytes || 0);
+    if (Array.isArray(a.kinds) && a.kinds.length > 20) fail('invalid_argument', 'Too many kinds');
+    const p = page(Array.isArray(a.kinds) && a.kinds.length ? base.filter(f => a.kinds.includes(f.kind)) : base, a);
+    return { findings: p.rows, total: p.total, next: p.next, counts, kindCounts, kindBytes };
+  },
   check_package: a => ({ package: a, verdict: 'no-known-issues', advisories: [], feed: { at: NOW - 3 * H, ok: true } }),
   check_in: a => {
     if (a.endedSession) {
@@ -539,19 +671,34 @@ const TOOLS = {
       return { ended: a.endedSession };
     }
     mockCaller = a.name;
+    if (mockSessions.size >= LIMITS.sessions) mockSessions.delete(mockSessions.values().next().value);
     agents[a.name] = { ...agents[a.name], name: a.name, lastSeen: Date.now(), first: agents[a.name]?.first ?? Date.now() };
     const session = mockId();
     mockSessions.add(session);
+    trimMap(agents, LIMITS.agents, x => x.lastSeen ?? 0);
     emit('agents');
     return { ok: true, rules, session };
   },
-  propose: a => { const p = { id: 'p' + Math.random().toString(16).slice(2, 13), ...a, at: Date.now(), state: 'open' }; proposals.push(p); emit('proposals'); return p; },
-  space: () => ({ vitals, items: shown().filter(f => f.group === 'space').slice(0, 30).map(brief), quarantine: summary() }),
-  coverage: () => ({ coverage: mode === 'first' ? [] : coverage, intel: { feeds: mode === 'first' ? [] : feeds, indicators: mode === 'first' ? 0 : 1 } }),
+  propose: a => {
+    if (proposals.filter(x => x.state === 'open').length >= LIMITS.openProposals) fail('conflict', 'At most 200 proposals can wait at once.');
+    const p = { id: 'p' + Math.random().toString(16).slice(2, 13), findingId: a.findingId, action: a.action, note: typeof a.note === 'string' ? a.note.slice(0, 300) : '', by: mockCaller, at: Date.now(), state: 'open' };
+    proposals.push(p);
+    while (proposals.length > LIMITS.proposals) proposals.splice(proposals.findIndex(x => x.state !== 'open'), 1);
+    emit('proposals'); return p;
+  },
+  space: a => { const p = page(shown().filter(f => f.group === 'space'), a, 30); return { vitals: vitalsPage({}), items: p.rows.map(brief), total: p.total, next: p.next, quarantine: summary() }; },
+  coverage: a => {
+    const rows = mode === 'first' ? [] : coverage;
+    const byScanner = {};
+    for (const r of rows) (byScanner[r.scanner] ??= {})[r.state] = (byScanner[r.scanner][r.state] ?? 0) + 1;
+    const byState = countBy(rows, 'state');
+    const p = page(rows.filter(r => (!a.scanner || r.scanner === a.scanner) && (!a.state || r.state === a.state)), a);
+    return { coverage: p.rows, total: p.total, next: p.next, summary: { byScanner, byState, total: rows.length }, intel: { feeds: mode === 'first' ? [] : feeds.slice(0, 40), indicators: mode === 'first' ? 0 : 1 } };
+  },
   report_indicator: () => fail('conflict', 'Indicators are not available in the preview'),
   scan_now: () => { scanning = SCANNERS.slice(); emit('vitals'); setTimeout(() => { scanning = []; for (const id of SCANNERS) scans[id] = { ...(scans[id] ?? { ok: true, count: 0 }), at: Date.now() }; emit(...SCANNERS); }, 2500); return { started: true }; },
   set_aside: a => { const r = setAside(a.id); emit('quarantine', 'garbage'); return r; },
-  set_aside_many: a => startJob(a.ids),
+  set_aside_many: a => { if (!Array.isArray(a.ids) || !a.ids.length || a.ids.length > LIMITS.setAside || !a.ids.every(id => typeof id === 'string')) fail('invalid_argument', 'Set aside 1 to 500 items at a time.'); return startJob(a.ids); },
   job: a => jobs.get(a.id) ?? fail('not_found', 'Kempt could not find this job.'),
   restore: a => {
     const it = quarantine.find(x => x.id === a.id) ?? fail('not_found', 'Nothing with that id is set aside');
@@ -566,7 +713,7 @@ const TOOLS = {
     if (it.connected === false) fail('conflict', 'Connect drive “' + it.volumeLabel + '” to restore or empty this item.');
     quarantine = quarantine.filter(x => x !== it); addStat('freed', it.bytes); emit('quarantine'); return { freed: it.bytes };
   },
-  quarantine_list: () => ({ items: quarantine.map(({ finding, ...x }) => x), summary: summary() }),
+  quarantine_list: a => { const p = page(quarantine, a); return { items: p.rows.map(({ finding, ...x }) => ({ ...x, restorable: true })), total: p.total, next: p.next, summary: summary() }; },
   stop_process: a => { const i = findings.findIndex(x => x.id === a.id && x.actions?.some(y => y.id === 'stop')); if (i < 0) fail('not_found', 'No such process'); const f = findings[i]; findings.splice(i, 1); emit('findings'); return { stopped: true, what: 'Stopped ' + (f.expert?.program ?? 'it') + ' (pid ' + f.expert?.pid + ').' }; },
   fix: a => {
     const i = findings.findIndex(x => x.id === a.id && x.actions?.some(y => y.id === 'fix'));
@@ -575,44 +722,66 @@ const TOOLS = {
     return { ok: true, what: 'Only you can read ' + (f.paths[0] ?? '').replace(HOME, '~') + ' now.' };
   },
   task_create: a => {
-    if (!Array.isArray(a.findingIds) || !a.findingIds.length || a.findingIds.length > 200) fail('invalid_argument', 'Pick 1 to 200 findings');
+    if (!Array.isArray(a.findingIds) || !a.findingIds.length || a.findingIds.length > LIMITS.taskFindings) fail('invalid_argument', 'Pick 1 to 200 findings');
+    if (tasks.filter(t => OPEN_TASK.includes(t.state)).length >= LIMITS.liveTasks) fail('conflict', 'Your agents already have 200 open tasks. Wait for some to finish.');
     const fs = a.findingIds.map(id => findings.find(f => f.id === id)).filter(Boolean);
     const title = a.machine ? (a.note || 'Check and fix on another computer') : fs.length === 1 ? 'Fix: ' + fs[0].title : 'Fix ' + a.findingIds.length + ' items Kempt found';
     const t = { id: 't-' + Math.random().toString(16).slice(2, 6), findingIds: a.findingIds, title: title.slice(0, 120), state: standalone ? 'queued' : 'sent', createdAt: Date.now(), updatedAt: Date.now(),
       sentVia: standalone ? 'copy' : 'agenthub', ...(standalone ? {} : { hubId: 'hub-' + tasks.length }), ...(a.machine ? { machine: a.machine } : {}) };
-    tasks.unshift(t); emit('tasks');
+    tasks.unshift(t);
+    for (let closed = 0, i = 0; i < tasks.length; i++) if (!OPEN_TASK.includes(tasks[i].state) && ++closed > LIMITS.closedTasks) tasks.splice(i--, 1);
+    emit('tasks');
     return standalone ? { task: t, copyText: copyText(t) } : { task: t };
   },
   task_cancel: a => { const t = tasks.find(x => x.id === a.id) ?? fail('not_found', 'No such task'); t.state = 'cancelled'; t.updatedAt = Date.now(); emit('tasks'); return t; },
-  tasks: a => ({ tasks: tasks.filter(t => !a.state || t.state === a.state).map(t => (['queued', 'sent', 'working'].includes(t.state) ? { ...t, copyText: copyText(t) } : t)) }),
+  tasks: a => {
+    const all = tasks.slice().sort((x, y) => (y.createdAt ?? 0) - (x.createdAt ?? 0));
+    const p = page(all.filter(t => (a.state ? t.state === a.state : a.all === true || OPEN_TASK.includes(t.state))), a, 25);
+    return { tasks: p.rows.map(t => (OPEN_TASK.includes(t.state) ? { ...t, copyText: copyText(t) } : t)), total: p.total, next: p.next,
+      counts: countBy(all, 'state', { queued: 0, sent: 0, working: 0, done: 0, failed: 0, cancelled: 0 }) };
+  },
   task: a => tasks.find(x => x.id === a.id) ?? fail('not_found', 'No such task'),
   agent_rule_preview: a => { const i = installed.find(x => x.id === a.agent) ?? fail('not_found', 'Unknown agent'); return { agent: i.id, file: i.rule?.file, text: RULE, exists: true }; },
   agent_rule_add: a => { const i = installed.find(x => x.id === a.agent) ?? fail('not_found', 'Unknown agent'); i.rule = { ...i.rule, added: true, at: Date.now() }; emit('rules'); return { ok: true, file: i.rule.file, backup: '~/.intercom-kempt/backups/' + i.id + '.md' }; },
   agent_rule_remove: a => { const i = installed.find(x => x.id === a.agent) ?? fail('not_found', 'Unknown agent'); i.rule = { ...i.rule, added: false }; emit('rules'); return { ok: true }; },
   agent_hook_add: a => { const i = installed.find(x => x.id === a.agent && x.hook?.supported) ?? fail('not_found', 'This agent has no start hooks'); i.hook.added = true; emit('rules'); return { ok: true }; },
   agent_hook_remove: a => { const i = installed.find(x => x.id === a.agent) ?? fail('not_found', 'Unknown agent'); if (i.hook) i.hook.added = false; emit('rules'); return { ok: true }; },
-  machines: () => ({ hub: !standalone, self: null, machines, pairUrl: standalone ? null : HUB + '/computers/pair' }),
-  community: () => ({ ...community, agentRun: standalone ? null : mode === 'agentoff' ? { enabled: false } : { enabled: true, agent: 'claude', everyHours: 8, nextRun: new Date(NOW + 5 * H + 20 * MIN).toISOString(), running: false } }),
+  machines: a => {
+    const p = page(machines, a, 20, 50);
+    const cut = m => ({ ...m, summary: { ...m.summary, disks: (m.summary?.disks ?? []).slice(0, 20), disksTotal: m.summary?.disks?.length ?? 0,
+      alerts: (m.summary?.alerts ?? []).slice(0, 20), alertsTotal: m.summary?.alerts?.length ?? 0 } });
+    return { hub: !standalone, self: null, machines: p.rows.map(cut), total: p.total, next: p.next, pairUrl: standalone ? null : HUB + '/computers/pair' };
+  },
+  community: a => ({ ...communityPage(a), agentRun: standalone ? null : mode === 'agentoff' ? { enabled: false } : { enabled: true, agent: 'claude', everyHours: 8, nextRun: new Date(NOW + 5 * H + 20 * MIN).toISOString(), running: false } }),
   // Agent-side tools (the dashboard never calls them; present so the preview knows every tool).
   task_update: a => { const t = tasks.find(x => x.id === a.id) ?? fail('not_found', 'No such task'); t.state = a.state; t.updatedAt = Date.now(); emit('tasks'); return t; },
-  community_brief: () => ({ enabled: community.on, communityId: community.communityId, tips: community.tips ?? [], gaps: community.gaps ?? [], lastRun: community.lastRun ?? null }),
+  community_brief: () => ({ enabled: community.on, communityId: community.communityId, tips: (community.tips ?? []).slice(0, 50), gaps: (community.gaps ?? []).slice(0, 50), lastRun: community.lastRun ?? null }),
   share_draft: a => ({ key: 'npm/example@1.0.0', text: '#kempt npm/example@1.0.0\n' + (a.summary ?? '') }),
   tip_record: a => ({ key: a.key, recorded: true }),
   tip_verdict: a => ({ key: a.key, verdict: a.verdict, addedIndicator: false }),
-  community_done: a => ({ ...a, at: Date.now() }),
+  community_done: a => ({ summary: String(a.summary ?? '').slice(0, 500), posted: a.posted | 0, replied: a.replied | 0, verdicts: a.verdicts | 0, at: Date.now() }),
   ignore: a => { const f = findings.find(x => x.id === a.id) ?? fail('not_found', 'No such finding'); f.ignored = true; emit('findings'); return { ignored: a.id }; },
   unignore: a => { const f = findings.find(x => x.id === a.id); if (f) f.ignored = false; emit('findings'); return { unignored: a.id }; },
   stats: statsSummary,
-  agents: () => ({ agents: Object.values(agents), installed: mode === 'first' ? [] : installed, unknown: mode === 'first' ? [] : unknownAgents, proposals: proposals.slice(-200), prompt: RULE, prompts: PROMPTS }),
+  agents: a => {
+    const q = typeof a.query === 'string' ? a.query.trim().toLowerCase() : '';
+    const seen = Object.values(agents).sort((x, y) => (y.lastSeen ?? 0) - (x.lastSeen ?? 0)).filter(x => !q || x.name.toLowerCase().includes(q));
+    const r = page(seen, a);
+    const pr = page(proposals.filter(x => a.open === undefined || (x.state === 'open') === a.open).slice().sort((x, y) => (y.at ?? 0) - (x.at ?? 0)),
+      { limit: a.proposalLimit ?? a.limit, cursor: a.proposalCursor ?? (a.open === undefined ? undefined : a.cursor) });
+    return { agents: r.rows, total: r.total, next: r.next, installed: mode === 'first' ? [] : installed, unknown: mode === 'first' ? [] : unknownAgents,
+      proposals: pr.rows, proposalsTotal: pr.total, proposalsNext: pr.next, prompt: RULE, prompts: PROMPTS };
+  },
   decide: a => { const p = proposals.find(x => x.id === a.id && x.state === 'open') ?? fail('not_found', 'No such open proposal'); if (a.accept && p.action === 'set_aside') { setAside(p.findingId); emit('quarantine', 'garbage'); } p.state = a.accept ? 'accepted' : 'declined'; p.decided = Date.now(); emit('proposals'); return p; },
   settings: () => ({ ...settings }),
   settings_set: a => {
-    const abs = v => Array.isArray(v) && v.every(p => typeof p === 'string' && /^(\/|[A-Za-z]:[\\/])/.test(p));
+    const abs = max => v => Array.isArray(v) && v.length <= max && v.every(p => typeof p === 'string' && p.length < 1024 && /^(\/|[A-Za-z]:[\\/])/.test(p));
     const drives = v => v && typeof v === 'object' && !Array.isArray(v) && Object.entries(v).every(([key, row]) =>
       /^[a-f0-9]{12}$/u.test(key) && row && typeof row.scan === 'boolean' && Object.keys(row).length === 1);
-    const ok = { roots: abs, drives, neverTouch: abs, quarantineDays: v => [7, 14, 30].includes(v), secretsScan: v => typeof v === 'boolean', seedScan: v => typeof v === 'boolean', expertOpen: v => typeof v === 'boolean', theme: v => ['auto', 'dark', 'light'].includes(v) };
+    const ok = { roots: abs(LIMITS.roots), drives, neverTouch: abs(LIMITS.neverTouch), quarantineDays: v => [7, 14, 30].includes(v), secretsScan: v => typeof v === 'boolean', seedScan: v => typeof v === 'boolean', expertOpen: v => typeof v === 'boolean', theme: v => ['auto', 'dark', 'light'].includes(v) };
     for (const [k, v] of Object.entries(a.patch ?? {})) { if (!ok[k]) fail('invalid_argument', 'Unknown setting: ' + k); if (!ok[k](v)) fail('invalid_argument', 'Invalid value for ' + k); }
     const patch = a.patch?.drives ? { ...a.patch, drives: { ...settings.drives, ...a.patch.drives } } : a.patch;
+    if (patch?.drives && Object.keys(patch.drives).length > LIMITS.driveKeys) fail('invalid_argument', 'Kempt remembers at most 500 drives.');
     Object.assign(settings, patch);
     for (const drive of vitals.volumes) {
       if (!drive.system && !drive.backup && settings.drives[drive.key]) drive.scan = settings.drives[drive.key].scan;
@@ -621,13 +790,13 @@ const TOOLS = {
     return { ...settings };
   },
   inventory: ({ check }) => ({
-    vitals: TOOLS.vitals(), agents: { agents: TOOLS.agents().installed }, registered: { count: registrations.length },
+    vitals: TOOLS.vitals({}), agents: { agents: installed }, registered: { count: registrations.length },
     usage: mode === 'first' ? null : memoryUsage, 'usage-disk': mode === 'first' ? null : diskUsage,
     packages: { packages: 1, entries: [{ ecosystem: 'npm', name: 'example-helper', version: '1.2.3', source: 'lockfile' }], nextOffset: null },
     startup: { entries: [] }, processes: { checked: 1, entries: [{ pid: 18342, name: 'Watchman', rss: 640 * MB }] },
     extensions: { browsers: [], editors: [] }, secrets: { credentialFiles: [] }, wallets: { desktop: [] },
   })[check] ?? null,
-  indicators: () => ({ indicators: [] }),
+  indicators: () => ({ indicators: [], total: 0, next: null }),
   feeds_update: () => ({ updated: feeds.map(f => f.name), failed: [] }),
 };
 
@@ -635,5 +804,5 @@ export async function tool(name, args = {}) {
   await new Promise(r => setTimeout(r, 40));
   const fn = TOOLS[name];
   if (!fn) throw new ApiError('not_found', 'Unknown tool');
-  return structuredClone(fn(args ?? {}));
+  return structuredClone(fn(strict(name, args ?? {})));
 }

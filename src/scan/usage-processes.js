@@ -217,8 +217,14 @@ function assignHubPrograms(rows, catalog) {
   }
 
   // Seed the app PIDs together so nested app roots are counted only with their own app.
-  assignTrees(catalog.apps.flatMap(({ app, program }) => Array.isArray(app.pids) ?
-    app.pids.map(pid => [pid, { ...program, path: null }]) : []));
+  const seeds = [];
+  for (const { app, program } of catalog.apps) {
+    for (const pid of (Array.isArray(app.pids) ? app.pids : []).slice(0, 128)) {
+      if (seeds.length >= 4095) break;
+      if (Number.isSafeInteger(pid) && pid > 0) seeds.push([pid, { ...program, path: null }]);
+    }
+  }
+  assignTrees(seeds);
   assignTrees([[catalog.hub.pid, { ...hubProgram, path: null }]]);
   return assignments;
 }

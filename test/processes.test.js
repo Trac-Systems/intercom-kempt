@@ -148,21 +148,25 @@ test('Watchman names the executable, start, memory, and roots from an explicit s
   const folder = join(home, 'watchman-state');
   const statefile = join(folder, 'state');
   await mkdir(folder);
-  await writeFile(statefile, JSON.stringify({ watched: Array.from({ length: 15 }, (_, i) => ({ path: '/fixture/folder-' + i })) }));
+  await writeFile(statefile, JSON.stringify({ watched: Array.from({ length: 505 }, (_, i) => ({ path: '/fixture/folder-' + i })) }));
   const { readJson } = await import('../src/walk.js');
   const now = new Date(2026, 11, 10, 4).getTime();
   t.mock.method(Date, 'now', () => now);
   const uid = process.getuid?.() ?? 501;
   const rows = [
     proc(1, 0, '/sbin/launchd'),
-    `27691 1 ${uid} 22-12:00:00 0:00.01 605469 Tue Nov 17 16:00:00 2026 /opt/homebrew/bin/watchman --statefile="${statefile}" --token="fixture-private words" --port=9000`,
+    `27691 1 ${uid} 22-12:00:00 0:00.01 605469 Tue Nov 17 16:00:00 2026 /opt/homebrew/bin/watchman --statefile="${statefile}" --token="fixture-private words" --port=9000${' --fixture'.repeat(45)}`,
   ].join('\n');
   const output = await processes.run({ platform: { os: 'darwin', home }, selfPid: 999, parentPid: 1, uid, hubPids: [],
     readJson, run: async name => { assert.equal(name, 'ps'); return response(rows); } });
   const [finding] = output.findings;
   assert.equal(finding.title, 'Watchman is still running without the tool that started it');
-  assert.match(finding.detail, /^Started Nov 17 \(22 days ago\) · uses 620 MB · watches 15 folders/u);
-  assert.equal(finding.expert.watchedFolders.length, 15);
+  assert.match(finding.detail, /^Started Nov 17 \(22 days ago\) · uses 620 MB · watches 500 folders/u);
+  assert.equal(finding.expert.watchedFolders.length, 50);
+  assert.equal(finding.expert.watchedFoldersTotal, 500);
+  assert.equal(finding.expert.watchedFoldersTruncated, true);
+  assert.equal(finding.expert.args.length, 40);
+  assert.equal(finding.expert.argsTotal, 48);
   assert.equal(finding.expert.program, '/opt/homebrew/bin/watchman');
   assert.match(finding.expert.command, /--token=\[hidden\] --port=9000/u);
   assert.doesNotMatch(JSON.stringify(output), /fixture-private words/u);

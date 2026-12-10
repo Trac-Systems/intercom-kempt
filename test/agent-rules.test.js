@@ -132,3 +132,19 @@ test('the previous check-in block can be upgraded and removed without touching o
   await tool('agent_rule_remove');
   assert.equal(await readFile(rules, 'utf8'), 'Keep this rule.\n');
 });
+
+test('existing session-start groups block a new hook at 100 and Kempt rotates inverse backups', async t => {
+  const { app, rules, hook, dataDir } = await fixture(t, 'darwin');
+  const groups = Array.from({ length: 100 }, (_, i) => ({ hooks: [{ type: 'command', command: 'fixture-' + i }] }));
+  const original = JSON.stringify({ hooks: { SessionStart: groups } });
+  await writeFile(hook, original);
+  await assert.rejects(callTool(app, owner, 'agent_hook_add', { agent: 'claude' }), { code: 'conflict' });
+  assert.equal(await readFile(hook, 'utf8'), original);
+  for (let i = 0; i < 6; i++) {
+    await callTool(app, owner, 'agent_rule_add', { agent: 'claude' });
+    await callTool(app, owner, 'agent_rule_remove', { agent: 'claude' });
+  }
+  await assert.rejects(access(rules), { code: 'ENOENT' });
+  const { readdir } = await import('node:fs/promises');
+  assert.equal((await readdir(join(dataDir, 'backups'))).length, 10);
+});

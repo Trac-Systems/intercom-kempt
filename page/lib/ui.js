@@ -1,6 +1,7 @@
 // Shared UI pieces: tooltips, toasts, pills, toggles, expert details, drawer.
 import { h, icon } from './dom.js';
-import { isNum, stamp, size } from './fmt.js';
+import { isNum, stamp, size, count } from './fmt.js';
+import { rangeText } from './paging.js';
 
 // ---------- tooltips: any element with data-tip (hover, focus, tap on the small "i") ----------
 let bubble, bubbleFor;
@@ -35,14 +36,18 @@ export function initTips() {
 }
 export const tipDot = text => h('button.k-tipdot', { type: 'button', tip: text, 'aria-label': 'More about this' }, icon('info', 'k-xs'));
 
-// ---------- toasts ----------
+// ---------- toasts: at most three on screen; the same text again only restarts its timer ----------
 let toastBox;
+const TOASTS = 3;
 export function toast(msg, kind = 'ok') {
   if (!toastBox) { toastBox = h('div.k-toasts', { role: 'status', 'aria-live': 'polite' }); document.body.append(toastBox); }
-  const t = h('div.k-toast.k-' + kind, icon(kind === 'bad' ? 'info' : 'check', 'k-s'), h('span', String(msg).slice(0, 300)));
+  const text = String(msg).slice(0, 300);
+  for (const old of [...toastBox.children]) if (old.dataset.text === kind + ':' + text) { clearTimeout(old.t1); clearTimeout(old.t2); old.remove(); }
+  while (toastBox.children.length >= TOASTS) toastBox.firstElementChild.remove();
+  const t = h('div.k-toast.k-' + kind, { dataset: { text: kind + ':' + text } }, icon(kind === 'bad' ? 'info' : 'check', 'k-s'), h('span', text));
   toastBox.append(t);
-  setTimeout(() => t.classList.add('k-out'), kind === 'bad' ? 6000 : 3500);
-  setTimeout(() => t.remove(), kind === 'bad' ? 6400 : 3900);
+  t.t1 = setTimeout(() => t.classList.add('k-out'), kind === 'bad' ? 6000 : 3500);
+  t.t2 = setTimeout(() => t.remove(), kind === 'bad' ? 6400 : 3900);
 }
 /** Show a tool error calmly. Never a stack: only the message the app sent. */
 export function fail(e) { toast(e?.message && typeof e.message === 'string' ? e.message : 'That did not work', 'bad'); }
@@ -173,4 +178,24 @@ export async function copy(text, selectEl) {
 export function copyBox(text, label = 'Copy') {
   const pre = h('pre.k-copytext', text);
   return h('div.k-copybox', pre, h('button.k-btn.k-sec.k-sm', { type: 'button', onclick: () => copy(text, pre) }, icon('file', 'k-s'), label));
+}
+
+// ---------- windows: every list shows a page at a time ----------
+/** "26–50 of 600  ‹ ›" under a list, or null when it all fits. go(cursor) moves the window. */
+export function pager({ cursor = 0, shown = 0, total = 0, limit = 25, next = null }, go, label = 'items') {
+  const text = rangeText(cursor, shown, total);
+  if (!text) return null;
+  const hasNext = next != null ? true : cursor + limit < total;
+  return h('div.k-pager', { role: 'navigation', 'aria-label': 'More ' + label },
+    h('small.k-dim.k-num', text.replace(/\d+/g, n => count(Number(n)))),
+    h('span.k-sp'),
+    h('button.k-btn.k-ghost.k-sm', { type: 'button', disabled: cursor <= 0, 'aria-label': 'Previous ' + label, onclick: () => go(Math.max(0, cursor - limit)) }, icon('left', 'k-s')),
+    h('button.k-btn.k-ghost.k-sm', { type: 'button', disabled: !hasNext, 'aria-label': 'Next ' + label, onclick: () => go(next ?? cursor + limit) }, icon('right', 'k-s')));
+}
+/** A small search field that keeps focus while the list under it repaints. */
+export function searchBox(value, oninput, label) {
+  const input = h('input.k-input.k-search', { type: 'search', value: value ?? '', placeholder: 'Search', 'aria-label': label, spellcheck: false, autocomplete: 'off', maxLength: 60 });
+  let t;
+  input.addEventListener('input', () => { clearTimeout(t); t = setTimeout(() => oninput(input.value.trim()), 250); });
+  return input;
 }

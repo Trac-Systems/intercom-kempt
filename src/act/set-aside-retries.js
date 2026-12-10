@@ -1,12 +1,26 @@
 import { readJsonOr, writeJson } from '../files.js';
 import { quietPeriod } from './quarantine.js';
 
+const LIMIT = 500;
 const delays = [10, 30, 60].map(minutes => minutes * 60_000);
 
 export function createSetAsideRetries({ file, move, settled, log, now = Date.now, setTimer = setTimeout, clearTimer = clearTimeout }) {
-  const pending = new Map(readJsonOr(file, []).map(row => [row.finding.id, row]));
+  const saved = readJsonOr(file, []);
+  const valid = (Array.isArray(saved) ? saved : []).filter(row => typeof row?.finding?.id === 'string' &&
+    Array.isArray(row.finding.paths) && row.finding.paths.length > 0 && row.finding.paths.length <= 50 &&
+    Array.isArray(row.finding.expected) && row.finding.expected.length === row.finding.paths.length &&
+    Number.isFinite(row.retryAt) && Number.isInteger(row.attempt) && row.attempt >= 0 && row.attempt < delays.length);
+  const pending = new Map([...new Map(valid.map(row => [row.finding.id, row])).values()]
+    .sort((a, b) => a.retryAt - b.retryAt).slice(0, LIMIT).map(row => [row.finding.id, row]));
   let timer, running, closed = false;
-  const persist = () => writeJson(file, [...pending.values()]);
+  const persist = () => {
+    if (pending.size > LIMIT) throw new Error('The retry queue is full.');
+    writeJson(file, [...pending.values()]);
+  };
+  if (pending.size !== saved.length) {
+    log('Kempt normalized saved set-aside retries. Review findings to retry items removed from the queue.');
+    persist();
+  }
   const view = row => ({ findingId: row.finding.id, title: row.finding.title, path: row.path,
     reason: row.reason, retryAt: row.retryAt, attempt: row.attempt + 1 });
 
@@ -39,7 +53,7 @@ export function createSetAsideRetries({ file, move, settled, log, now = Date.now
         reschedule(row, error); persist(); settled(view(row), null, null);
         return;
       }
-      failure = error.code === 'conflict' ? error.message : 'Kempt could not set this item aside.';
+      failure = ['conflict', 'rate_limited'].includes(error.code) ? error.message : 'Kempt could not set this item aside.';
       if (Number.isFinite(error.newest)) failure += ' Kempt stopped retrying after three checks.';
     }
     pending.delete(id); persist(); settled(view(row), result, failure);
@@ -49,7 +63,9 @@ export function createSetAsideRetries({ file, move, settled, log, now = Date.now
   return {
     get: id => pending.has(id) ? view(pending.get(id)) : null,
     add(finding, error) {
-      if (pending.size >= 500) return null;
+      if (pending.size >= LIMIT && !pending.has(finding.id)) return null;
+      if (!Array.isArray(finding.paths) || !finding.paths.length || finding.paths.length > 50 ||
+          !Array.isArray(error.expected) || error.expected.length !== finding.paths.length) return null;
       const row = { finding: { id: finding.id, scanner: finding.scanner, title: finding.title, kind: finding.kind,
         paths: finding.paths, bytes: finding.bytes, expected: error.expected }, path: error.itemPath ?? finding.paths[0] ?? '', attempt: 0 };
       reschedule(row, error);

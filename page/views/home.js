@@ -18,17 +18,20 @@ function view() {
   const all = visible(data.findings);
   const alarms = all.filter(f => f.level === 'alarm');
   const warns = all.filter(f => f.level === 'warn');
+  // The findings window holds 100 at most; the counts come from the server.
+  const c = data.findingsMeta?.counts ?? st.counts ?? {};
+  const nA = Math.max(alarms.length, c.alarm ?? 0), nW = Math.max(warns.length, c.warn ?? 0);
   const job = currentJob('set_aside');
   return h('div.k-stack',
-    h('section.k-home-top', hero(st, alarms, warns), (firstRun() || !lastCheck()) && !all.length ? null : recommended(st, all, alarms, warns)),
+    h('section.k-home-top', hero(st, nA, nW), (firstRun() || !lastCheck()) && !all.length ? null : recommended(st, all, alarms, warns, nW)),
     job && alarms.length ? jobCard(job) : null,
     h('section.k-grid3', diskCard(st.vitals), memoryCard(st.vitals), agentsCard(st)),
-    lists(alarms, warns),
+    lists(alarms, warns, nA + nW),
     biggestUsers(),
     weekStrip());
 }
 
-function hero(st, alarms, warns) {
+function hero(st, nA, nW) {
   const m = machine();
   const checking = firstRun();
   const last = lastCheck();
@@ -37,14 +40,14 @@ function hero(st, alarms, warns) {
     cls = 'k-busy'; ic = 'scan';
     title = 'Checking this ' + m.noun + '…';
     text = 'Disk, memory, packages, agents and extensions, for the first time. Results appear as they come in.';
-  } else if (alarms.length) {
+  } else if (nA) {
     cls = 'k-bad'; ic = 'shieldalert';
-    title = things(alarms.length) + ' ' + plural(alarms.length, 'needs', 'need') + ' you';
-    text = warns.length ? 'And ' + things(warns.length) + ' to look at when you have a minute.' : 'Everything else on this ' + m.noun + ' looks fine.';
-  } else if (warns.length) {
+    title = things(nA) + ' ' + plural(nA, 'needs', 'need') + ' you';
+    text = nW ? 'And ' + things(nW) + ' to look at when you have a minute.' : 'Everything else on this ' + m.noun + ' looks fine.';
+  } else if (nW) {
     cls = 'k-warn'; ic = 'shield';
     title = 'This ' + m.noun + ' is fine';
-    text = things(warns.length) + ' to look at when you have a minute. Nothing urgent.';
+    text = things(nW) + ' to look at when you have a minute. Nothing urgent.';
   } else if (!last) {
     cls = 'k-busy.k-still'; ic = 'shield';
     title = 'Nothing checked yet';
@@ -58,7 +61,7 @@ function hero(st, alarms, warns) {
     h('div', h('h2', title), h('p', text)));
 }
 
-function recommended(st, all, alarms, warns) {
+function recommended(st, all, alarms, warns, nW = warns.length) {
   const job = currentJob('set_aside');
   if (job && !alarms.length) return jobCard(job);
   if (alarms.length) {
@@ -87,7 +90,7 @@ function recommended(st, all, alarms, warns) {
       h('h3', warns[0].title),
       warns[0].detail ? h('p.k-muted.k-clamp3', warns[0].detail) : null,
       h('div.k-reco-act', h('a.k-btn.k-go.k-lg', { href: '#/' + (warns[0].group === 'space' ? 'space' : 'safety') + '/' + encodeURIComponent(warns[0].id) }, 'Have a look'),
-        warns.length > 1 ? h('a.k-btn.k-ghost', { href: '#/safety' }, 'All ' + warns.length) : null));
+        nW > 1 ? h('a.k-btn.k-ghost', { href: '#/safety' }, 'All ' + count(nW)) : null));
   }
   return h('div.k-card.k-pad.k-reco.k-reco-calm',
     h('span.k-label', 'Nothing to do'),
@@ -156,14 +159,13 @@ function agentsCard(st) {
     h('div.k-vnote', st.proposals ? h('span', h('b', String(st.proposals)), ' ' + plural(st.proposals, 'proposal') + ' waiting for you') : 'Agents can propose, only you decide'));
 }
 
-function lists(alarms, warns) {
+function lists(alarms, warns, total) {
   if (firstRun() && !alarms.length && !warns.length) return null;
   if (!alarms.length && !warns.length) return null;
   const rows = [...alarms, ...warns].slice(0, 5);
-  const total = alarms.length + warns.length;
   return h('section.k-card.k-list',
     sectionHead(alarms.length ? 'Needs you' : 'Worth a look',
-      total > rows.length ? h('a.k-more', { href: '#/safety' }, 'All ' + total, icon('right', 'k-s')) : null),
+      total > rows.length ? h('a.k-more', { href: '#/safety' }, 'All ' + count(total), icon('right', 'k-s')) : null),
     rows.map(f => findingRow(f)));
 }
 

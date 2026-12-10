@@ -38,17 +38,20 @@ test('agent read tools hide caller metadata and never return credential values o
     assert.ok(!names.includes(name));
     await assert.rejects(callTool(app, agent, name, {}), { code: 'forbidden' });
   }
-  assert.deepEqual(await callTool(app, agent, 'vitals'), app.inventory.vitals);
+  const vitals = await callTool(app, agent, 'vitals');
+  assert.deepEqual(vitals.volumes, app.inventory.vitals.volumes);
+  assert.equal(vitals.volumesTotal, 1);
+  assert.equal(vitals.volumesNext, null);
   const quarantine = await callTool(app, agent, 'quarantine');
   assert.deepEqual(quarantine.items, [{ ...items[0], restorable: true }]);
   assert.deepEqual(await callTool(app, agent, 'quarantine_list'), quarantine);
   assert.deepEqual(await callTool(app, agent, 'stats'), { allTime: { freed: 50 } });
   assert.deepEqual(await callTool(app, agent, 'job', { id: 'job' }), { id: 'job', done: 2 });
-  assert.deepEqual(await callTool(app, agent, 'inventory', { check: 'startup' }), { entries: [{ program: '/bin/example' }] });
+  assert.deepEqual(await callTool(app, agent, 'inventory', { check: 'startup' }), { entries: [{ program: '/bin/example' }], entriesTotal: 1, entriesNext: null });
   assert.deepEqual((await callTool(app, agent, 'inventory', { check: 'secrets' })).credentialFiles,
     [{ kind: 'Npm login', place: '/home/example/.npmrc', fingerprint: '12345678' }]);
   await assert.rejects(callTool(app, agent, 'inventory', { check: 'constructor' }), { code: 'invalid_argument' });
-  assert.deepEqual(await callTool(app, agent, 'proposals'), { proposals: [{ id: 'a', state: 'accepted' }] });
+  assert.deepEqual(await callTool(app, agent, 'proposals'), { proposals: [{ id: 'a', state: 'accepted' }], total: 1, next: null });
   assert.equal((await callTool(app, owner, 'proposals')).proposals.length, 3);
 });
 

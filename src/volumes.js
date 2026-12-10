@@ -360,10 +360,15 @@ export function driveHealthReport(volumes, at, os) {
     }
   }
   return [...physical.values()].filter(disk => ['failing', 'degraded'].includes(disk.health)).map(disk => {
-    const labels = disk.volumes.map(volume => volume.label).join(', ');
+    const displayed = disk.volumes.slice(0, 50);
+    const labels = displayed.map(volume => volume.label).join(', ');
     const model = labelOf(disk.model, labels);
     const title = 'Drive “' + model + '” ' + healthText(disk.health);
-    return { key: disk.key, title, labels, model, paths: disk.volumes.map(volume => volume.mount),
-      capacities: disk.volumes.map(volume => volume.total).filter(Number.isFinite), at, os, health: disk.health };
+    return { key: disk.key, title, labels, model,
+      paths: displayed.map(volume => volume.mount), pathsTotal: disk.volumes.length,
+      capacities: disk.volumes.flatMap(volume => Number.isFinite(volume.total) ? [volume.total] : []).slice(0, 50),
+      capacitiesTotal: disk.volumes.filter(volume => Number.isFinite(volume.total)).length,
+      mounts: displayed.map(volume => ({ path: volume.mount, capacity: Number.isFinite(volume.total) ? volume.total : null })),
+      mountsTotal: disk.volumes.length, at, os, health: disk.health };
   });
 }

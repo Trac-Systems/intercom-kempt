@@ -1,11 +1,12 @@
 // Pieces several screens share: finding rows, kind groups, the set-aside job block, Kempt's own fixes and
 // "Let my agent fix this".
-import { h, icon } from '../lib/dom.js';
+import { h, icon, mount } from '../lib/dom.js';
 import { ago, size, plural, tidyPath } from '../lib/fmt.js';
-import { dot, toast, fail, busy, ask, copyBox, drawer } from '../lib/ui.js';
+import { dot, toast, fail, busy, ask, copyBox, drawer, pager } from '../lib/ui.js';
+import { BATCH, windowOf } from '../lib/paging.js';
 import { jobProgress, jobFraction, jobResult, jobLeftovers, retryText, primaryAction, stopQuestion, findingFacts, thingName } from '../lib/words.js';
 import { tool } from '../api.js';
-import { data, refresh, dismissJob, inJob, go } from '../app.js';
+import { data, refresh, dismissJob, inJob, go, repaint } from '../app.js';
 
 // Space groups (Space screen), in the order people care about.
 export const SPACE_GROUPS = [
@@ -41,6 +42,14 @@ export function neverTouched(f) {
   const list = Array.isArray(data.settings?.neverTouch) ? data.settings.neverTouch : [];
   const norm = p => String(p).replace(/[\\/]+$/, '');
   return (f.paths ?? []).some(p => list.some(n => { const a = norm(p), b = norm(n); return a === b || a.startsWith(b + '/') || a.startsWith(b + '\\'); }));
+}
+
+/** A finding by id from the shared window (100 rows). gone = sure it no longer exists (the window holds them all). */
+export function lookupFinding(id) {
+  const list = Array.isArray(data.findings) ? data.findings : [];
+  const f = list.find(x => x.id === id && !x.ignored) ?? null;
+  const all = !(data.findingsMeta?.total > list.length);
+  return { f, gone: !f && all };
 }
 
 /** Where a finding is shown in full. */
@@ -91,10 +100,21 @@ export function jobCard(job) {
     h('div.k-job-h', h('span.k-shield.k-sm.' + (failed.length ? 'k-warn' : 'k-ok'), icon(failed.length ? 'info' : 'check')),
       h('div.k-t', h('b', r.title), h('small.k-muted', r.text)),
       h('button.k-ib', { type: 'button', 'aria-label': 'Dismiss', tip: 'Dismiss', onclick: () => dismissJob(job.jobId) }, icon('x'))),
-    waiting.length ? h('div.k-jlist', h('span.k-label', 'Kempt will try again'), waiting.map(it => row(it, 'waiting'))) : null,
-    failed.length ? h('div.k-jlist', h('span.k-label', 'Stayed where ' + plural(failed.length, 'it was', 'they were')), failed.map(it => row(it, 'failed'))) : null,
+    leftovers(job, 0, waiting, h('span.k-label', 'Kempt will try again'), it => row(it, 'waiting')),
+    leftovers(job, 1, failed, h('span.k-label', 'Stayed where ' + plural(failed.length, 'it was', 'they were')), it => row(it, 'failed')),
     h('div.k-acts', h('a.k-btn.k-sec.k-sm', { href: '#/space' }, icon('archive', 'k-s'), 'See quarantine'),
       h('button.k-btn.k-ghost.k-sm', { type: 'button', onclick: () => dismissJob(job.jobId) }, 'Done')));
+}
+
+// Waiting and failed rows of a finished job: 20 at a time. Cursors for the one job on screen only.
+const LEFTOVERS = 20;
+let leftAt = { jobId: null, at: [0, 0] };
+function leftovers(job, i, list, label, row) {
+  if (!list.length) return null;
+  if (leftAt.jobId !== job.jobId) leftAt = { jobId: job.jobId, at: [0, 0] };
+  const w = windowOf(list, leftAt.at[i], LEFTOVERS);
+  return h('div.k-jlist', label, w.rows.map(row),
+    pager({ cursor: w.cursor, shown: w.rows.length, total: w.total, limit: LEFTOVERS }, c => { leftAt.at[i] = c; repaint('jobs'); }, 'items'));
 }
 
 // ---------- Kempt's own fix, and handing work to the person's agent ----------
@@ -150,7 +170,7 @@ export function keepButton(f) {
 
 /** Create one task for these findings. Through AgentHub it lands in the agent's inbox; without it, show the text. */
 export async function handToAgent(findings, note) {
-  const ids = findings.map(f => f.id).slice(0, 200);
+  const ids = findings.map(f => f.id).slice(0, BATCH.task);
   if (!ids.length) return null;
   const r = await tool('task_create', note ? { findingIds: ids, note } : { findingIds: ids });
   const task = r?.task ?? r;
@@ -188,3 +208,20 @@ export function sectionHead(title, extra) {
 }
 
 export function loading() { return h('div.k-loading', h('span.k-spin'), 'Loading…'); }
+
+/** A drawer that pages through rows 25 at a time. fetchPage(cursor) -> { rows, total, next, cursor, limit }. */
+export function pagedDrawer(title, fetchPage, row, label = 'items') {
+  const body = h('div.k-list');
+  let alive = true;
+  drawer(title, body, () => { alive = false; });
+  const show = async cursor => {
+    try {
+      const p = await fetchPage(cursor);
+      if (!alive) return;
+      mount(body, p.rows.length ? p.rows.map(row) : h('p.k-muted', 'Nothing here now.'),
+        pager({ cursor: p.cursor, shown: p.rows.length, total: p.total, next: p.next, limit: p.limit ?? 25 }, show, label));
+    } catch (e) { if (alive) mount(body, h('p.k-muted', e?.message || 'That did not work')); }
+  };
+  mount(body, loading());
+  show(0);
+}

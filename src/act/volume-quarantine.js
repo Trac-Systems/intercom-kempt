@@ -4,11 +4,17 @@ import { privateDir, readJsonOr, writeJson } from '../files.js';
 import { canonicalPathMatches, within } from '../path-scope.js';
 import { quarantineName, volumeAt } from '../volumes.js';
 
+const INDEX_BYTE_LIMIT = 12 << 20;
 const sampleWindow = 2 * 60_000;
 
 export function volumeQuarantine({ dir, platform, run, signal, fault, checkDirectory }) {
   const file = join(dirname(dir), 'quarantine-index.json');
-  const index = new Map(readJsonOr(file, []).map(row => [row.id, { ...row, connected: false, available: false }]));
+  const saved = readJsonOr(file, [], 128 << 20);
+  if (!Array.isArray(saved)) throw fault('The set-aside drive index could not be verified.');
+  const index = new Map(saved.map(row => {
+    if (!row || typeof row.id !== 'string' || !Array.isArray(row.paths)) throw fault('The set-aside drive index could not be verified.');
+    return [row.id, { ...row, connected: false, available: false }];
+  }));
   const save = () => writeJson(file, [...index.values()]);
   const unavailable = row => fault('Connect drive “' + row.label + '” to restore or empty this item.');
   const unverified = row => fault('Kempt could not verify the set-aside folder on drive “' + row.label + '”.');
@@ -113,6 +119,14 @@ export function volumeQuarantine({ dir, platform, run, signal, fault, checkDirec
     row.available = available;
   }
 
+  function reserve(groups) {
+    if (!groups.length) return;
+    const projected = groups.reduce((bytes, group) => bytes + 4096 + Buffer.byteLength(JSON.stringify(group.entries.map(entry => entry.path))), 0);
+    if (Buffer.byteLength(JSON.stringify([...index.values()])) + projected > INDEX_BYTE_LIMIT) {
+      throw fault('The drive restore index is full. Restore or empty existing items first.', 'rate_limited');
+    }
+  }
+
   function begin(record, drive) {
     const { id, at, title, findingId, kind, entries } = record.meta;
     const { key, label } = drive.volume;
@@ -173,5 +187,5 @@ export function volumeQuarantine({ dir, platform, run, signal, fault, checkDirec
     return path;
   }
 
-  return { index, save, sourceDrive, rootOf, assertConnection, guard, begin, open, publish, destination };
+  return { index, save, reserve, sourceDrive, rootOf, assertConnection, guard, begin, open, publish, destination };
 }

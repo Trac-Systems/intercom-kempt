@@ -496,7 +496,9 @@ test('app tools serve Firefox site details only to the local owner and never per
   const listed = await callTool(app, agent, 'usage', { kind: 'memory', limit: 1 });
   const id = listed.programs[0].id;
   assert.equal(listed.programs[0].browser.siteNote, 'Site details hidden');
-  assert.deepEqual((await callTool(app, owner, 'program', { id })).memory.browser.sites, [{ site, bytes: 143 * MiB, processes: 1 }]);
+  const firefox = (await callTool(app, owner, 'program', { id })).memory.browser;
+  assert.deepEqual(firefox.sites, [{ site, bytes: 143 * MiB, processes: 1 }]);
+  assert.equal(firefox.sitesTotal, 1);
   const forAgent = await callTool(app, agent, 'program', { id });
   assert.equal(forAgent.memory.browser.siteNote, 'Site details hidden');
   assert.equal(forAgent.memory.browser.sites, undefined);

@@ -63,8 +63,9 @@ function processRow({ pid, ppid, uid, start, cpu, age, rss, raw, executable, exe
   const programPath = executablePath || (/^(?:\/|[A-Za-z]:[\\/])/u.test(firstWord) ? firstWord : null);
   const safePath = programPath && !findSecrets(programPath, { max: 1 }).length ? programPath : null;
   const args = tool ? redactArgs(words.slice(1), { flattened }) : [];
+  const argsTotal = tool ? Math.max(0, words.length - 1) : 0;
   const command = tool ? [safePath ?? first, ...args].join(' ').slice(0, 600) : null;
-  return { pid, ppid, uid, start, cpu, age, rss, name: base(safePath ?? first), tool, command, programPath: safePath, args, commandHash: tool && raw ? hash(raw) : null,
+  return { pid, ppid, uid, start, cpu, age, rss, name: base(safePath ?? first), tool, command, programPath: safePath, args, argsTotal, commandHash: tool && raw ? hash(raw) : null,
     isHub: hubPattern.test(first) || hubPattern.test(words.slice(0, 6).join(' ')),
     isInit: first === 'launchd' || first === 'init' || (first === 'systemd' && words.includes('--user')) };
 }
@@ -168,26 +169,29 @@ async function cwdDeleted(ctx, cwd) {
 
 async function watchedFolders(ctx, row) {
   const roots = new Set();
+  let extra = false;
+  const view = () => ({ items: [...roots].slice(0, 50), total: roots.size, truncated: extra || roots.size > 50 });
   for (const [index, arg] of row.args.entries()) {
     const root = arg.startsWith('--watch-path=') ? unquote(arg.slice('--watch-path='.length)) : arg === '--watch-path' ? row.args[index + 1] : '';
     if (root && !root.startsWith('-') && !root.includes('[hidden]')) roots.add(root);
   }
   // An explicitly configured Watchman state file can report roots without asking the running daemon.
-  if (row.tool !== 'watchman' || !ctx.readJson || ctx.platform.os === 'win32') return [...roots];
+  if (row.tool !== 'watchman' || !ctx.readJson || ctx.platform.os === 'win32') return view();
   const flag = row.args.findIndex(arg => arg === '--statefile' || arg.startsWith('--statefile='));
   const arg = row.args[flag];
   const path = arg?.includes('=') ? unquote(arg.slice('--statefile='.length)) : flag >= 0 ? row.args[flag + 1] : '';
-  if (!/^\/[^\0\r\n]+-state\/state$/u.test(path ?? '')) return [...roots];
+  if (!/^\/[^\0\r\n]+-state\/state$/u.test(path ?? '')) return view();
   const fs = ctx.fs ?? { lstat, realpath };
   try {
     const st = await fs.lstat(path);
-    if (!canonicalPathMatches(path, await fs.realpath(path), ctx.platform.os) || !st.isFile() || st.uid !== row.uid || st.size > 1 << 20) return [...roots];
+    if (!canonicalPathMatches(path, await fs.realpath(path), ctx.platform.os) || !st.isFile() || st.uid !== row.uid || st.size > 1 << 20) return view();
     const state = await ctx.readJson(path, 1 << 20);
+    extra = Array.isArray(state?.watched) && state.watched.length > 500;
     if (Array.isArray(state?.watched)) for (const watch of state.watched.slice(0, 500)) {
       if (typeof watch?.path === 'string' && watch.path.startsWith('/') && !findSecrets(watch.path, { max: 1 }).length) roots.add(watch.path);
     }
   } catch { /* the process may not have saved its roots */ }
-  return [...roots];
+  return view();
 }
 
 async function preciseStart(ctx, row) {
@@ -264,18 +268,18 @@ export default {
         const name = row.tool === 'watchman' ? 'Watchman' : row.tool;
         const program = row.programPath;
         const startedAt = Number.isFinite(row.age) ? at - row.age * 1000 : Date.parse(row.start);
-        const watched = watchChecks++ < 60 ? await watchedFolders(ctx, row) : [];
+        const watched = watchChecks++ < 60 ? await watchedFolders(ctx, row) : { items: [], total: 0, truncated: true };
         const detail = [
           startedAt > 0 ? 'Started ' + dateLabel(startedAt, at) : '',
           row.rss > 0 ? 'uses ' + bytesLabel(row.rss) : '',
-          watched.length ? 'watches ' + watched.length + (watched.length === 1 ? ' folder' : ' folders') : '',
+          watched.total ? 'watches ' + watched.total + (watched.total === 1 ? ' folder' : ' folders') : '',
           program ? pathLabel(program, ctx.platform.home) : '',
         ].filter(Boolean).join(' · ');
         return { id: findingId('processes', 'leftover-process', identity), kind: 'leftover-process', level: deleted ? 'warn' : 'info',
           title: name + (orphan ? ' is still running without the tool that started it' : deleted ? ' is running after its working folder was removed' : ' is still running after a day of no activity'),
           detail: detail + '. Stopping ' + name + ' ends this running process.',
           expert: { pid, ppid, parent: table.get(ppid)?.programPath ?? table.get(ppid)?.tool, start, startedAt, name,
-            program, workdir, args: row.args, command: row.command, commandHash, rss: row.rss, cpu, idleSince, orphan, deleted, watchedFolders: watched },
+            program, workdir, args: row.args, argsTotal: row.argsTotal, command: row.command, commandHash, rss: row.rss, cpu, idleSince, orphan, deleted, watchedFolders: watched.items, watchedFoldersTotal: watched.total, watchedFoldersTruncated: watched.truncated },
           paths: program ? [program] : [],
           actions: [{ id: 'stop', label: 'Stop ' + name }, { id: 'fix', label: 'Stop ' + name, safe: false }] };
       }));
@@ -283,9 +287,9 @@ export default {
     }
     ctx.history?.append('processes', { t: at, items }, { limit: 32 });
     const partial = allCandidates.length > candidates.length || cwdChecks > 60 || ctx.signal?.aborted;
-    return { findings, inventory: { at, checked: rows.length, candidates: candidates.length,
-      entries: rows.filter(row => row.name && (ctx.platform.os === 'win32' || row.uid === (ctx.uid ?? process.getuid?.())))
-        .sort((a, b) => b.rss - a.rss).slice(0, 200).map(({ pid, ppid, name, programPath, start, rss }) =>
+    const entries = rows.filter(row => row.name && (ctx.platform.os === 'win32' || row.uid === (ctx.uid ?? process.getuid?.())));
+    return { findings, inventory: { at, checked: rows.length, candidates: candidates.length, entriesTotal: entries.length,
+      entries: entries.sort((a, b) => b.rss - a.rss).slice(0, 200).map(({ pid, ppid, name, programPath, start, rss }) =>
           ({ pid, ppid, name, programPath, start, rss })) },
       coverage: [{ area: 'processes', source: 'Running processes', state: partial ? 'skipped' : 'ok',
         note: partial ? 'Some processes could not be fully checked in time.' : '' },

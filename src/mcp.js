@@ -1,14 +1,16 @@
 import { hasPrivateText } from './agent-read.js';
-import { createInterface } from 'node:readline';
 
 // Newest first. A client asking for an older revision gets that revision back (the tool surface is the same).
 export const PROTOCOL_VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
 const MAX_LINE = 1024 * 1024;
+const MAX_IN_FLIGHT = 16;
+const MAX_REPLY = 4 * 1024 * 1024;
+const rpcId = id => typeof id === 'string' || Number.isSafeInteger(id) ? id : null;
 
 /** @typedef {{name:string, description:string, inputSchema:object,
  *   call:(args:object)=>Promise<{value:unknown, isError?:boolean}>}} Tool */
 
-const rpcError = (id, code, message) => ({ jsonrpc: '2.0', id, error: { code, message } });
+const rpcError = (id, code, message) => ({ jsonrpc: '2.0', id: rpcId(id), error: { code, message } });
 
 /** Answer one decoded JSON-RPC message. Returns the response, or null for notifications.
  * @param {{tools:Tool[], info:{name:string, version:string}, instructions?:string, prompts?:object[]}} server */
@@ -65,24 +67,67 @@ export async function handleRpc(server, msg) {
   }
 }
 
-/** Serve MCP over newline-delimited JSON-RPC (the MCP stdio transport). Resolves when input ends.
- * @param {{tools:Tool[], info:{name:string, version:string}, instructions?:string,
- *   prompts?:object[], input?:NodeJS.ReadableStream, output?:NodeJS.WritableStream}} options */
+// Consume lines only as capacity becomes available. Discard oversized lines incrementally.
+async function* readLines(input) {
+  let buffer = Buffer.alloc(8192), length = 0;
+  for await (const chunk of input) {
+    const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    let at = 0;
+    while (at < bytes.length) {
+      const newline = bytes.indexOf(10, at);
+      const end = newline === -1 ? bytes.length : newline;
+      const next = Math.min(MAX_LINE + 1, length + end - at);
+      if (next <= MAX_LINE) {
+        if (next > buffer.length) {
+          const grown = Buffer.alloc(Math.min(MAX_LINE, Math.max(buffer.length * 2, next)));
+          buffer.copy(grown, 0, 0, length);
+          buffer = grown;
+        }
+        bytes.copy(buffer, length, at, end);
+      }
+      length = next;
+      if (newline !== -1) {
+        yield length <= MAX_LINE ? buffer.toString('utf8', 0, length) : null;
+        length = 0;
+      }
+      at = end + 1;
+    }
+  }
+  if (length) yield length <= MAX_LINE ? buffer.toString('utf8', 0, length) : null;
+}
+
+/** Serve newline-delimited JSON-RPC with bounded in-flight calls and one pending stream write. */
 export async function serveMcp({ tools, info, instructions, prompts, input = process.stdin, output = process.stdout }) {
   const server = { tools, info, instructions, prompts };
-  const lines = createInterface({ input, crlfDelay: Infinity });
-  const write = value => { if (value) output.write(JSON.stringify(value) + '\n'); };
+  let writing = Promise.resolve();
+  let outputError;
+  const write = value => {
+    if (!value) return;
+    let line = JSON.stringify(value) + '\n';
+    if (Buffer.byteLength(line) > MAX_REPLY) line = JSON.stringify(rpcError(value.id, -32001, 'Response too large. Request fewer results.')) + '\n';
+    writing = writing.then(() => {
+      if (outputError) return;
+      return new Promise(done => output.write(line, error => { outputError ??= error; done(); }));
+    });
+    return writing;
+  };
+  const failed = error => { outputError ??= error; };
+  output.on('error', failed);
   const running = new Set();
-  for await (const line of lines) {
-    if (!line.trim()) continue;
-    if (line.length > MAX_LINE) { write(rpcError(null, -32600, 'Message too large')); continue; }
-    let msg;
-    try { msg = JSON.parse(line); } catch { write(rpcError(null, -32700, 'Parse error')); continue; }
-    if (Array.isArray(msg)) { write(rpcError(null, -32600, 'Batches are not supported')); continue; }
-    // Calls run concurrently; each answer carries its request id.
-    const job = handleRpc(server, msg).then(write, () => write(rpcError(msg?.id ?? null, -32603, 'Internal error')));
-    running.add(job);
-    job.finally(() => running.delete(job));
-  }
-  await Promise.all(running);
+  try {
+    for await (const line of readLines(input)) {
+      if (outputError) throw outputError;
+      if (line === null) { await write(rpcError(null, -32600, 'Message too large')); continue; }
+      if (!line.trim()) continue;
+      let msg;
+      try { msg = JSON.parse(line); } catch { await write(rpcError(null, -32700, 'Parse error')); continue; }
+      if (Array.isArray(msg)) { await write(rpcError(null, -32600, 'Batches are not supported')); continue; }
+      const job = handleRpc(server, msg).then(write, () => write(rpcError(msg?.id, -32603, 'Internal error')))
+        .finally(() => running.delete(job));
+      running.add(job);
+      if (running.size >= MAX_IN_FLIGHT) await Promise.race(running);
+    }
+    await Promise.all(running);
+    if (outputError) throw outputError;
+  } finally { output.off('error', failed); }
 }

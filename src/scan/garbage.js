@@ -105,7 +105,8 @@ function makeFinding(kind, key, title, detail, entries, { action = true, minimum
   const bytes = entries.reduce((sum, item) => sum + item.bytes, 0);
   if (!entries.length || bytes < minimum) return null;
   return { id: findingId('garbage', kind, key), kind, level: 'info', title, detail, bytes,
-    paths: entries.slice(0, 50).map(item => item.path), expert: { ...extra, entries }, fix,
+    paths: entries.slice(0, 50).map(item => item.path), pathsTotal: entries.length,
+    expert: { ...extra, entries: entries.slice(0, 50), entriesTotal: entries.length }, fix,
     actions: action && entries.length <= 50 ? [quarantine] : [] };
 }
 

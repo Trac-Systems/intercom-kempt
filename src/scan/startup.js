@@ -190,7 +190,7 @@ export default {
         e.mtime && 'changed ' + dateLabel(e.mtime), e.lastRun > 0 && 'last ran ' + dateLabel(e.lastRun), stat_?.isFile() && bytesLabel(stat_.size)].filter(Boolean);
       const location = [...new Set(facts)].join(' · ') + '. ';
       const expert = { source: e.source, scope: e.scope, file: e.file, label: e.label, program,
-        args: redactArgs(e.args), problems, modifiedAt: e.mtime, size: stat_?.size };
+        args: redactArgs(e.args), argsTotal: e.args?.length ?? 0, problems, modifiedAt: e.mtime, size: stat_?.size };
       const fix = SOURCE_FIX[e.source]?.(e);
       if (problems.includes('fetch-run')) {
         findings.push({ id: findingId('startup', 'startup', key + 'fetch'), kind: 'startup', level: 'warn', title: `“${e.label}” downloads and runs code at every start`,
@@ -213,6 +213,6 @@ export default {
       ...gaps.map(g => ({ area: 'startup', source: g.gap, state: 'no-access' }))];
     if (os === 'darwin') coverage.push({ area: 'startup', source: 'Login items (System Settings)', state: 'unsupported', note: 'macOS keeps these in a protected database' });
     if (os === 'linux') coverage.push({ area: 'startup', source: 'System services', state: 'unsupported', note: 'Only your own user services are read' });
-    return { findings, coverage, inventory: { entries: entries.map(e => ({ source: e.source, scope: e.scope, file: e.file, label: e.label, program: e.program, args: redactArgs(e.args), disabled: !!e.disabled })) } };
+    return { findings, coverage, inventory: { entriesTotal: entries.length, entries: entries.slice(0, 1000).map(e => ({ source: e.source, scope: e.scope, file: e.file, label: e.label, program: redactArgs([e.program])[0], args: redactArgs(e.args), argsTotal: e.args?.length ?? 0, disabled: !!e.disabled })) } };
   },
 };

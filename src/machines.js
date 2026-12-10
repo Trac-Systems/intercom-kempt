@@ -1,3 +1,5 @@
+import { safeInventory } from './agent-read.js';
+import { listPage } from './list-page.js';
 import { short } from './findings.js';
 import { diskAlertLevel, diskKey } from './volumes.js';
 
@@ -59,15 +61,16 @@ function findingAlerts(findings, disks, communityAlerts) {
 export function machineSummary({ status, findings, scannedAt, communityAlerts = [], tasks = [] }) {
   const disks = safeDisks(status.vitals?.volumes ?? []);
   const counts = { alarm: count(status.counts.alarm), warn: count(status.counts.warn), info: count(status.counts.info) };
-  const alerts = findingAlerts(findings, disks, communityAlerts).slice(0, 20);
+  const allAlerts = findingAlerts(findings, disks, communityAlerts);
+  const alerts = allAlerts.slice(0, 20);
   const summary = {
     verdict: counts.alarm || alerts.some(a => a.level === 'alarm') ? 'alarm' : counts.warn || alerts.length ? 'warn' : 'ok',
     counts,
-    disks: [],
+    disks: [], disksTotal: Math.max(disks.length, count(status.vitals?.volumesTotal)),
     memory: { pressure: MEMORY[status.vitals?.memory?.pressure] ?? 'ok' },
-    alerts, scannedAt,
+    alerts, alertsTotal: allAlerts.length, tasksTotal: tasks.length, scannedAt,
   };
-  for (const { drive } of disks) if (!addWithinLimit(summary.disks, drive, summary)) break;
+  for (const { drive } of disks.slice(0, 20)) if (!addWithinLimit(summary.disks, drive, summary)) break;
   if (tasks.length) {
     summary.tasks = [];
     for (const t of tasks) {
@@ -81,11 +84,41 @@ export function machineSummary({ status, findings, scannedAt, communityAlerts = 
   return summary;
 }
 
-export function createMachines({ hub, status, store, community, tasks = () => [], now = Date.now, elapsed = () => performance.now() }) {
+const text = (value, limit) => typeof value === 'string' ? safeInventory(value.slice(0, limit)) : undefined;
+const number = value => Number.isFinite(value) && value >= 0 ? value : null;
+const date = value => Number.isFinite(when(value)) ? value : null;
+const array = value => Array.isArray(value) ? value : [];
+function remoteSummary(summary) {
+  if (!summary || typeof summary !== 'object' || Array.isArray(summary)) return undefined;
+  const disks = array(summary.disks);
+  const alerts = array(summary.alerts);
+  const tasks = array(summary.tasks);
+  return {
+    verdict: ['ok', 'warn', 'alarm'].includes(summary.verdict) ? summary.verdict : 'ok',
+    counts: { alarm: count(summary.counts?.alarm), warn: count(summary.counts?.warn), info: count(summary.counts?.info) },
+    memory: { pressure: Object.hasOwn(MEMORY, summary.memory?.pressure) ? MEMORY[summary.memory.pressure] : 'ok' },
+    scannedAt: date(summary.scannedAt),
+    disks: disks.slice(0, 20).filter(row => row && typeof row === 'object').map(row => ({
+      label: text(row.label, 100), freeBytes: number(row.freeBytes), totalBytes: number(row.totalBytes),
+      daysToFull: number(row.daysToFull), external: row.external === true, connected: row.connected !== false,
+    })),
+    alerts: alerts.slice(0, 20).filter(row => validKey(row?.key) && ['alarm', 'warn'].includes(row.level)).map(row => ({
+      key: text(row.key, 80), level: row.level, title: text(row.title, 120),
+    })),
+    tasks: tasks.slice(0, 50).filter(row => validKey(row?.id) && TASK_STATES.has(row.state)).map(row => ({
+      id: text(row.id, 80), state: row.state, outcome: TASK_OUTCOMES.has(row.outcome) ? row.outcome : undefined,
+    })),
+    disksTotal: Math.max(disks.length, count(summary.disksTotal)),
+    alertsTotal: Math.max(alerts.length, count(summary.alertsTotal)),
+    tasksTotal: Math.max(tasks.length, count(summary.tasksTotal)),
+  };
+}
+
+export function createMachines({ hub, status, vitals, store, community, tasks = () => [], now = Date.now, elapsed = () => performance.now() }) {
   let scannedAt = null, lastSent = -Infinity;
   function local() {
     const state = status();
-    const summary = machineSummary({ status: state, findings: store.list({ level: 'alarm' }), scannedAt,
+    const summary = machineSummary({ status: { ...state, vitals: vitals?.() ?? state.vitals }, findings: store.list({ level: 'alarm' }), scannedAt,
       communityAlerts: community.matchingAlerts(), tasks: tasks() });
     return { id: 'local', name: state.machine.name, os: state.machine.os, lastSeen: scannedAt, summary };
   }
@@ -98,21 +131,26 @@ export function createMachines({ hub, status, store, community, tasks = () => []
       lastSent = time;
       await hub.summary(local().summary);
     },
-    async list() {
+    async list(args = {}) {
       const current = local();
-      if (!hub.available) return { local: current, machines: [], hubAvailable: false };
+      const empty = { local: current, machines: [], total: 0, next: null, hubAvailable: hub.available };
+      if (!hub.available) return empty;
       try {
         const response = await hub.machines();
         if (!Array.isArray(response?.machines)) throw new Error('Invalid machine list');
         const at = now();
-        const machines = response.machines.map(machine => {
+        const { rows, total, next } = listPage(response.machines, args, 20, 50);
+        const machines = rows.filter(machine => validKey(machine?.id)).map(machine => {
           const seen = when(machine.lastSeen);
           const stale = !Number.isFinite(seen) || at - seen >= STALE_AFTER;
-          return { ...machine, stale };
+          return { id: text(machine.id, 80), name: text(machine.name, 120), os: text(machine.os, 24),
+            lastSeen: date(machine.lastSeen), summary: remoteSummary(machine.summary), stale };
         });
-        return { local: current, machines, hubAvailable: true };
+        const upstreamTotal = Math.max(total, count(response.total));
+        return { local: current, machines, total: upstreamTotal, next, hubAvailable: true,
+          ...(upstreamTotal > total || response.next != null ? { truncated: true } : {}) };
       } catch {
-        return { local: current, machines: [], hubAvailable: true, remoteError: 'Paired computers could not be loaded' };
+        return { ...empty, remoteError: 'Paired computers could not be loaded' };
       }
     },
   };

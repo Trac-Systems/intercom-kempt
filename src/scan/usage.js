@@ -125,12 +125,14 @@ export default {
       const { memo, warning } = sampled(program, previous[id], at, total, high);
       records[id] = memo;
       if (warning) findings.push(warningFor(program, warning, ctx, at));
-      if (program.browser === 'Firefox') sites.set(id, [...program.sites.values()].sort((a, b) => b.bytes - a.bytes || a.site.localeCompare(b.site)).slice(0, 100));
+      if (program.browser === 'Firefox') {
+        sites.set(id, [...program.sites.values()].sort((a, b) => b.bytes - a.bytes || a.site.localeCompare(b.site)).slice(0, 100));
+      }
       const top = items.slice().sort(byMemory).slice(0, 5).map(item =>
         ({ ...item, role: item.role ?? (item.pid === program.instancePid ? 'main process' : 'child process') }));
       return { id, name, path, bytes, cpuPercent: rounded(program.cpuSamples ? program.cpu : null),
         processes: items.length, startedAt: program.oldest, top, history: memo.history,
-        ...(program.browser ? { browser: browserMemory(program) } : {}) };
+        ...(program.browser ? { browser: { ...browserMemory(program), ...(program.browser === 'Firefox' ? { sitesTotal: program.sites.size } : {}) } } : {}) };
     });
     // Retain sparkline data for recently closed programs without keeping their last warning or CPU state.
     let closed = 0;

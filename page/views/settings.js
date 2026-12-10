@@ -1,7 +1,9 @@
 // Settings drawer: never-touch list, quarantine days, scan roots, the two honest opt-ins, theme, expert details.
 import { h, icon, mount } from '../lib/dom.js';
 import { tidyPath } from '../lib/fmt.js';
-import { toggle, seg, toast, fail, drawer } from '../lib/ui.js';
+import { toggle, seg, toast, fail, drawer, pager, searchBox } from '../lib/ui.js';
+import { windowOf } from '../lib/paging.js';
+import { driveName } from '../lib/resources.js';
 import { tool } from '../api.js';
 import { data, load, applyTheme, machine, go, watch } from '../app.js';
 import { drives, driveSettingRow } from './drives.js';
@@ -9,17 +11,29 @@ import { drives, driveSettingRow } from './drives.js';
 const ABS = /^(\/|[A-Za-z]:[\\/])/;
 let current = null;
 
+// Long lists in the drawer show a window: 25 never-touch folders, 20 drives, each with a search when it is long.
+const CHIPS = 25, DRIVES = 20;
+let at = {}, query = {}, boxes = {};
+const box = (key, label) => (boxes[key] ??= searchBox(query[key] ?? '', q => { query[key] = q; at[key] = 0; current?.paint?.(); }, label));
+
 export async function openSettings() {
   if (current) return;
   const body = h('div.k-settings');
-  let off = null;
-  const d = drawer('Settings', body, () => { current = null; off?.(); });
-  current = { body, d };
-  const paint = () => mount(body, content());
+  let off = null, closed = false;
+  const d = drawer('Settings', body, () => { closed = true; if (current === me) current = null; off?.(); });
+  const me = { body, d };
+  current = me;
+  at = {}; query = {}; boxes = {};
+  const paint = () => {
+    const focused = Object.values(boxes).find(b => b === document.activeElement);
+    mount(body, content());
+    focused?.focus();
+  };
   if (!data.settings) { mount(body, h('div.k-loading', h('span.k-spin'), 'Loading…')); await load('settings'); }
-  if (!current) return;
+  // Closed (or replaced) while loading: this drawer must not paint or subscribe.
+  if (closed || current !== me) return;
   paint();
-  current.paint = paint;
+  me.paint = paint;
   // Drive choices live in status (status.vitals.volumes[].scan): repaint only when they change, so a live update
   // never wipes what the person is typing into a path field.
   const sig = () => drives().map(v => v.key + ':' + v.scan + ':' + v.connected).join('|');
@@ -47,9 +61,15 @@ function pathList(key, list, placeholder, addLabel) {
     save({ [key]: [...list, v] });
   };
   input.addEventListener('keydown', e => { if (e.key === 'Enter') add(); });
+  const q = (query[key] ?? '').toLowerCase();
+  const shown = q ? list.filter(p => p.toLowerCase().includes(q)) : list;
+  const w = windowOf(shown, at[key] ?? 0, CHIPS);
+  at[key] = w.cursor;
   return h('div.k-plist',
-    list.length ? h('div.k-chips', list.map(p => h('span.k-chip', { title: p }, tidyPath(p, home),
-      h('button', { type: 'button', 'aria-label': 'Remove ' + p, onclick: () => save({ [key]: list.filter(x => x !== p) }) }, icon('x', 'k-xs'))))) : null,
+    list.length > CHIPS ? h('div.k-addrow', box(key, 'Search ' + addLabel.toLowerCase())) : null,
+    w.rows.length ? h('div.k-chips', w.rows.map(p => h('span.k-chip', { title: p }, tidyPath(p, home),
+      h('button', { type: 'button', 'aria-label': 'Remove ' + p, onclick: () => save({ [key]: list.filter(x => x !== p) }) }, icon('x', 'k-xs'))))) : q ? h('small.k-muted', 'No folder matches.') : null,
+    pager({ cursor: w.cursor, shown: w.rows.length, total: w.total, limit: CHIPS }, c => { at[key] = c; current?.paint?.(); }, 'folders'),
     h('div.k-addrow', input, h('button.k-btn.k-sec.k-sm', { type: 'button', onclick: add }, icon('plus', 'k-s'), 'Add')));
 }
 
@@ -73,8 +93,14 @@ function telegramRow() {
 function drivesSection() {
   const list = drives();
   if (list.length < 2) return null;
+  const q = (query.drives ?? '').toLowerCase();
+  const shown = q ? list.filter(v => [driveName(v), v.mount, v.lastMount].some(x => String(x ?? '').toLowerCase().includes(q))) : list;
+  const w = windowOf(shown, at.drives ?? 0, DRIVES);
+  at.drives = w.cursor;
   return h('div.k-set.k-col', h('div.k-t', h('b', 'Drives'), h('small', 'Kempt looks for old builds and caches on the drives you turn on here. It never cleans backup drives.')),
-    h('div.k-dsets', list.map(driveSettingRow)));
+    list.length > DRIVES ? h('div.k-addrow', box('drives', 'Search drives')) : null,
+    h('div.k-dsets', w.rows.map(driveSettingRow), q && !w.rows.length ? h('small.k-muted', 'No drive matches.') : null),
+    pager({ cursor: w.cursor, shown: w.rows.length, total: w.total, limit: DRIVES }, c => { at.drives = c; current?.paint?.(); }, 'drives'));
 }
 
 function content() {

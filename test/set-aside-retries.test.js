@@ -12,7 +12,7 @@ test('set-aside retries survive restart and stop after the 10, 30 and 60 minute 
   const minute = 60_000;
   let now = 0, timer, checks = 0;
   const results = [];
-  const recent = () => Object.assign(new Error('npm cache (~/npm): Files changed recently.'), { code: 'conflict', newest: now });
+  const recent = () => Object.assign(new Error('npm cache (~/npm): Files changed recently.'), { code: 'conflict', newest: now, expected: [{ path: '/home/example/npm', dev: '1', ino: '2' }] });
   const options = { file: join(dir, 'retries.json'), now: () => now,
     setTimer: (fn, delay) => { timer = { fn, delay }; }, clearTimer: () => { timer = null; },
     move: async () => { checks++; throw recent(); },

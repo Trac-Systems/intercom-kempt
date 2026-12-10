@@ -2,24 +2,33 @@
 // what agents proposed (Accept / Decline), and the house rule that only the person decides.
 import { h, icon, mount } from '../lib/dom.js';
 import { ago, plural, size, count, tidyPath, isNum, dayMonth } from '../lib/fmt.js';
-import { busy, toast, empty, pill, ask, copy, tipDot } from '../lib/ui.js';
-import { agentState, RULE_TEXT, taskOpen } from '../lib/words.js';
+import { busy, toast, empty, pill, ask, copy, tipDot, pager, searchBox } from '../lib/ui.js';
+import { PAGE, windowOf } from '../lib/paging.js';
+import { agentState, RULE_TEXT } from '../lib/words.js';
 import { tool } from '../api.js';
-import { data, watch, refresh, machine } from '../app.js';
+import { data, watch, refresh, machine, goPage, pageState } from '../app.js';
 import { openSettings } from './settings.js';
-import { loading, sectionHead, keepButton, runAction, findingHref } from './common.js';
+import { loading, sectionHead, keepButton, runAction, findingHref, lookupFinding } from './common.js';
 
 const DAY = 24 * 3600_000;
 const ACTION = { set_aside: 'Set aside', ignore: 'Hide', fix: 'Fix' };
 
+// The roster shows 25 agents at a time; search narrows check-ins on the server and known agents here.
+let rosterAt = 0;
+let search = null;
 export function render(main) {
-  let itemLimit = 25;
-  const more = () => { itemLimit += 25; paint(); };
-  const paint = () => mount(main, view(itemLimit, more));
-  const off = watch(['agents', 'findings', 'status', 'tasks', 'registered'], paint);
+  search = searchBox(pageState('agents').query, q => { rosterAt = 0; goPage('agents', { query: q }); }, 'Search agents');
+  const paint = () => {
+    const had = document.activeElement === search;
+    mount(main, view());
+    if (had) search.focus();
+  };
+  rerender = paint;
+  const off = watch(['agents', 'agentsDecided', 'findings', 'status', 'registered'], paint);
   paint();
-  return off;
+  return () => { off(); rerender = () => {}; };
 }
+let rerender = () => {};
 
 function initials(name) {
   const w = String(name).replace(/[^A-Za-z0-9 ]+/g, ' ').trim().split(/\s+/).filter(Boolean);
@@ -41,25 +50,34 @@ function roster(a) {
   });
   for (const s of seen) if (!out.some(x => x.seen === s)) out.push({ ...s, id: s.client ?? norm(s.name), known: true, hub: 'connected', seen: s });
   for (const u of Array.isArray(a.unknown) ? a.unknown : []) out.push({ name: u.name || u.folder, id: 'unknown:' + (u.folder ?? u.name), known: false, folder: u.folder, files: u.files });
+  const q = String(pageState('agents').query ?? '').toLowerCase();
   const order = { 'hub-only': 0, 'no-hub': 1, 'checks-in': 2, unknown: 3 };
-  return out.map(x => ({ ...x, state: agentState(x) })).sort((x, y) => order[x.state[0]] - order[y.state[0]] || (y.lastSeen ?? 0) - (x.lastSeen ?? 0));
+  return out.filter(x => !q || String(x.name ?? '').toLowerCase().includes(q)).map(x => ({ ...x, state: agentState(x) })).sort((x, y) => order[x.state[0]] - order[y.state[0]] || (y.lastSeen ?? 0) - (x.lastSeen ?? 0));
 }
 
-function view(itemLimit, more) {
+function view() {
   const a = data.agents;
   if (!a) return loading();
   const agents = roster(a);
+  const seen = Array.isArray(a.agents) ? a.agents.length : 0;
+  // Check-ins the server did not send (past the first 100) still count.
+  const nAgents = agents.length + Math.max(0, (Number.isSafeInteger(a.total) ? a.total : seen) - seen);
+  const w = windowOf(agents, rosterAt, PAGE);
+  rosterAt = w.cursor;
   const proposals = Array.isArray(a.proposals) ? a.proposals : [];
-  const openP = proposals.filter(p => p.state === 'open').sort((x, y) => (y.at ?? 0) - (x.at ?? 0));
-  const decided = proposals.filter(p => p.state !== 'open').sort((x, y) => (y.decided ?? y.at ?? 0) - (x.decided ?? x.at ?? 0)).slice(0, 8);
-  const checking = agents.filter(x => x.state[0] === 'checks-in').length;
+  const openP = proposals.filter(p => p.state === 'open').sort((x, y) => (y.at ?? 0) - (x.at ?? 0)).slice(0, PAGE);
+  const nOpen = Number.isSafeInteger(a.proposalsTotal) ? a.proposalsTotal : openP.length;
+  const pAt = pageState('agents').proposalCursor;
+  const decided = (Array.isArray(data.agentsDecided?.proposals) ? data.agentsDecided.proposals : []).filter(p => p.state !== 'open').slice(0, 8);
+  const checking = agents.filter(x => x.state[0] === 'checks-in').length + (nAgents - agents.length);
   const todo = agents.filter(x => x.state[0] === 'hub-only' || x.state[0] === 'no-hub').length;
-  const openTasks = (Array.isArray(data.tasks) ? data.tasks : []).filter(taskOpen).length;
+  const openTasks = data.status?.tasks?.open ?? 0;
+  const query = pageState('agents').query;
   recommendedUsed = false;
 
   return h('div.k-stack',
     h('div.k-pagehead',
-      h('h2', agents.length ? count(agents.length) + ' ' + plural(agents.length, 'agent') + ' on this ' + machine().noun : 'No agents found yet'),
+      h('h2', nAgents || query ? count(nAgents) + ' ' + plural(nAgents, 'agent') + (query ? '' : ' on this ' + machine().noun) : 'No agents found yet'),
       agents.length ? h('span.k-muted', checking + ' ' + plural(checking, 'checks', 'check') + ' in with Kempt') : null,
       h('span.k-sp'),
       h('button.k-btn.k-sec.k-sm', { type: 'button', onclick: () => openSettings() }, icon('sliders', 'k-s'), 'Settings')),
@@ -67,12 +85,16 @@ function view(itemLimit, more) {
       icon('info', 'k-s k-dim'),
       h('div', h('b', 'Why check in? '), 'An agent that checks in sees what Kempt found, checks packages before adding them, never deletes things itself, and picks up the tasks you hand over. Each agent below shows the one step that gets it there.')) : null,
     openP.length ? h('section.k-card.k-list',
-      sectionHead('Waiting for you', h('span.k-dim.k-num', String(openP.length))),
-      openP.map(proposal)) : null,
+      sectionHead('Waiting for you', h('span.k-dim.k-num', count(nOpen))),
+      openP.map(proposal),
+      pager({ cursor: pAt, shown: openP.length, total: nOpen, next: a.proposalsNext, limit: PAGE }, c => goPage('agents', { proposalCursor: c }), 'proposals')) : null,
     h('section.k-card.k-list.k-agentlist',
-      agents.length ? agents.map(agentRow)
-        : empty('bot', 'No agent found on this ' + machine().noun, 'Kempt looks for Claude Code, Codex, Gemini CLI, Hermes, Cursor and many more. When one is installed it shows up here with the step to connect it.')),
-    createdByAgents(itemLimit, more),
+      nAgents > PAGE || query ? h('div.k-sec-h', h('span.k-sp'), search) : null,
+      w.rows.length ? w.rows.map(agentRow)
+        : query ? h('p.k-muted.k-pad', 'No agent matches.')
+          : empty('bot', 'No agent found on this ' + machine().noun, 'Kempt looks for Claude Code, Codex, Gemini CLI, Hermes, Cursor and many more. When one is installed it shows up here with the step to connect it.'),
+      pager({ cursor: w.cursor, shown: w.rows.length, total: w.total, limit: PAGE }, c => { rosterAt = c; rerender(); }, 'agents')),
+    createdByAgents(),
     promptsCard(),
     h('a.k-card.k-pad.k-row.k-link.k-taskslink', { href: '#/tasks' }, h('span.k-gicon', icon('list')),
       h('div.k-t', h('b', 'Tasks you handed to agents'), h('small', openTasks ? openTasks + ' open · Kempt checks every result itself' : 'None open. Use "Let my agent fix this" on any finding.')), icon('right', 'k-s k-dim')),
@@ -99,17 +121,18 @@ const promptBtn = () => h('button.k-btn.k-ghost.k-sm', { type: 'button', onclick
 const KIND = { file: 'file', folder: 'folder', worktree: 'worktree', branch: 'branch', container: 'container', process: 'process', watcher: 'file watcher', server: 'server' };
 const keepWords = item => item.keptByOwner ? 'Kept by you' : item.keepWhile === 'session' ? 'Kept while its session runs' : 'Kept until ' + dayMonth(Date.parse(item.keepUntil));
 /** Things agents made and registered with Kempt: what, which agent, when, how big; Keep or Set aside once it is due. */
-function createdByAgents(limit, more) {
-  const items = data.registered?.items;
-  if (!Array.isArray(items) || !items.length) return null;
+function createdByAgents() {
+  const r = data.registered;
+  const items = Array.isArray(r?.rows) ? r.rows : [];
+  if (!items.length) return null;
   const home = data.status?.machine?.home;
-  const findings = data.findings ?? [];
   const due = items.filter(x => x.state === 'expired').length;
+  const total = Number.isSafeInteger(r.total) ? r.total : items.length;
   return h('section.k-card.k-list.k-made',
-    sectionHead('Created by agents', h('span.k-dim.k-num', count(items.length) + (due ? ' · ' + due + ' ready for review' : ''))),
-    items.slice(0, limit).map(item => {
+    sectionHead('Created by agents', h('span.k-dim.k-num', count(total) + (due && total <= items.length ? ' · ' + due + ' ready for review' : ''))),
+    items.map(item => {
       const expired = item.state === 'expired';
-      const f = item.findingId ? findings.find(x => x.id === item.findingId && !x.ignored) : null;
+      const f = item.findingId ? lookupFinding(item.findingId).f : null;
       const bytes = f?.bytes || (isNum(item.bytes) ? item.bytes : 0);
       const bits = [item.agent || 'An agent', KIND[item.kind] ?? item.kind, 'made ' + ago(item.createdAt)];
       if (bytes) bits.push(size(bytes));
@@ -120,14 +143,14 @@ function createdByAgents(limit, more) {
         const q = f.actions?.find(a => a.id === 'quarantine');
         if (q) { const b = h('button.k-btn.k-sec.k-sm', { type: 'button' }, icon('archive', 'k-s'), 'Set aside'); b.addEventListener('click', () => busy(b, () => runAction(f, q))); acts.push(b); }
         else acts.push(h('a.k-btn.k-ghost.k-sm', { href: findingHref(f) }, 'Review'));
-      }
+      } else if (expired && item.findingId) acts.push(h('a.k-btn.k-ghost.k-sm', { href: findingHref({ id: item.findingId, group: 'space' }) }, 'Review'));
       return h('div.k-row.k-madeitem',
         h('div.k-t', h('b', item.purpose || 'Untitled item'), h('small.k-num', bits.join(' · ')),
           item.path ? h('small.k-mono.k-ellipsis', { title: item.path }, tidyPath(item.path, home)) : null,
           acts.length ? h('div.k-acts', acts) : null),
         pill(expired ? 'warn' : 'ok', expired ? (f ? 'Past its end date' : 'Ended') : keepWords(item)));
     }),
-    items.length > limit ? h('div.k-row', h('button.k-btn.k-sec.k-sm', { type: 'button', onclick: more }, 'Show more')) : null);
+    pager({ cursor: r.cursor, shown: items.length, total, next: r.next, limit: pageState('registered').limit }, c => goPage('registered', { cursor: c }), 'items'));
 }
 
 // MCP prompts agents can run (CONTRACTS / helper C). Plain names; the text is what an agent reads.
@@ -152,7 +175,7 @@ function promptsCard() {
 
 /** "Registered 2 things it made · 1 ready for review" for one agent. */
 function registrations(ag) {
-  const items = Array.isArray(data.registered?.items) ? data.registered.items : [];
+  const items = Array.isArray(data.registered?.rows) ? data.registered.rows : [];
   const mine = items.filter(x => norm(x.agent) === norm(ag.name) || (ag.id && norm(x.agent) === norm(ag.id)));
   if (!mine.length) return null;
   const due = mine.filter(x => x.state === 'expired').length;
@@ -244,15 +267,15 @@ async function removeHook(ag) {
   refresh('agents');
 }
 
-function findingFor(p) { return (data.findings ?? []).find(f => f.id === p.findingId) ?? null; }
+function findingFor(p) { return lookupFinding(p.findingId).f; }
 function proposalTitle(p) {
   const f = findingFor(p);
-  return (ACTION[p.action] ?? 'Act on') + ': ' + (f?.title ?? 'a finding that is gone now');
+  return (ACTION[p.action] ?? 'Act on') + ': ' + (f?.title ?? (lookupFinding(p.findingId).gone ? 'a finding that is gone now' : 'a finding Kempt found'));
 }
 
 function proposal(p) {
   const f = findingFor(p);
-  const accept = h('button.k-btn.k-sec.k-sm', { type: 'button', disabled: !f && p.action !== 'fix' }, icon('check', 'k-s'), p.action === 'fix' ? 'Done' : 'Accept');
+  const accept = h('button.k-btn.k-sec.k-sm', { type: 'button', disabled: !f && p.action !== 'fix' && lookupFinding(p.findingId).gone }, icon('check', 'k-s'), p.action === 'fix' ? 'Done' : 'Accept');
   const decline = h('button.k-btn.k-ghost.k-sm', { type: 'button' }, 'Decline');
   accept.addEventListener('click', () => busy(accept, async () => {
     // The server carries out the accepted action and records the decision in one step.

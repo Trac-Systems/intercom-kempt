@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { createWriteStream, readdirSync } from 'node:fs';
+import { createWriteStream, readdirSync, rmdirSync, unlinkSync } from 'node:fs';
 import { mkdir, mkdtemp, readdir, rename, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { Readable, Transform } from 'node:stream';
@@ -15,6 +15,9 @@ const MAX_DOWNLOAD = 400 * 1024 * 1024;
 const DOWNLOAD_MS = 4 * 60_000;
 const CACHE_BYTES = 16 * 1024 * 1024;
 const CACHE_BUCKETS = 256;
+const MAX_CONFIGURED = 30;
+const MAX_ARCHIVED = 10;
+const MAX_STATES = 64;
 const POINTER_VERSION = 1;
 
 function feedFolder(name) {
@@ -80,8 +83,56 @@ export function createIntel({ dir, log = () => {}, fetch = globalThis.fetch, fee
   let cacheBytes = 0;
   let updating;
 
+  const configuredValues = () => [...new Set(feeds())].slice(0, MAX_CONFIGURED);
+  const configured = () => configuredValues().filter(validFeed);
+  function savedFeeds() {
+    try {
+      return readdirSync(dir, { withFileTypes: true }).filter(entry => entry.isDirectory() && entry.name !== 'tmp')
+        .flatMap(entry => {
+          try {
+            const name = decodeURIComponent(entry.name.replace(/^%(?=(con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\.|$))/iu, ''));
+            return validFeed(name) && feedFolder(name) === entry.name ? [name] : [];
+          } catch { return []; }
+        });
+    } catch { return []; }
+  }
+
+  function pruneFeeds(keep = configured()) {
+    const active = new Set(keep);
+    const archived = savedFeeds().filter(name => !active.has(name))
+      .map(name => ({ name, at: stateFor(name).current?.at ?? 0 }))
+      .sort((a, b) => b.at - a.at || a.name.localeCompare(b.name));
+    for (const { name } of archived.slice(MAX_ARCHIVED)) {
+      const folder = feedsDir(name);
+      try {
+        const entries = readdirSync(folder, { withFileTypes: true });
+        const pointer = entries.find(entry => entry.name === 'current.json' && entry.isFile());
+        if (!pointer || readJsonOr(join(folder, pointer.name), null, 128 * 1024)?.version !== POINTER_VERSION ||
+            entries.some(entry => entry !== pointer && !(entry.isDirectory() && snapshotId(entry.name)))) continue;
+        // These paths contain generated advisory indexes. Ignore unrelated files in the cache tree.
+        for (const entry of entries) {
+          if (!entry.isDirectory() || !snapshotId(entry.name)) continue;
+          const snapshot = join(folder, entry.name);
+          const files = readdirSync(snapshot, { withFileTypes: true });
+          if (files.length === 1 && files[0].isFile() && files[0].name === 'index.ndjson.gz') {
+            unlinkSync(join(snapshot, files[0].name));
+            rmdirSync(snapshot);
+          }
+        }
+        unlinkSync(join(folder, pointer.name));
+        rmdirSync(folder);
+      } catch { log('Could not prune the archived ' + name + ' advisory cache.'); }
+      states.delete(name);
+    }
+  }
+
   function stateFor(name) {
-    if (states.has(name)) return states.get(name);
+    if (states.has(name)) {
+      const state = states.get(name);
+      states.delete(name);
+      states.set(name, state);
+      return state;
+    }
     let current, previous, error = null;
     const directory = feedsDir(name);
     try {
@@ -101,6 +152,7 @@ export function createIntel({ dir, log = () => {}, fetch = globalThis.fetch, fee
     }
     const state = { current, previous, error };
     states.set(name, state);
+    if (states.size > MAX_STATES) states.delete(states.keys().next().value);
     return state;
   }
 
@@ -138,6 +190,10 @@ export function createIntel({ dir, log = () => {}, fetch = globalThis.fetch, fee
       await mkdir(stage, { mode: 0o700 });
       const snapshot = { id, at: Date.now(), bytes, ...await buildSnapshot(name, zip, work, stage, signal) };
       signal?.throwIfAborted();
+      pruneFeeds([...new Set([...configured(), name])]);
+      if (!savedFeeds().includes(name) && savedFeeds().length >= MAX_CONFIGURED + MAX_ARCHIVED) {
+        throw new Error('The advisory feed cache is full');
+      }
       privateDir(directory);
       await rename(stage, join(directory, id));
       installed = true;
@@ -146,7 +202,7 @@ export function createIntel({ dir, log = () => {}, fetch = globalThis.fetch, fee
       const previous = state.current;
       writeJson(join(directory, 'current.json'), { version: POINTER_VERSION, current: snapshot, previous });
       switched = true;
-      Object.assign(state, { current: snapshot, previous, error: null });
+      Object.assign(stateFor(name), { current: snapshot, previous, error: null });
 
       for (const key of buckets.keys()) if (key.startsWith(previous?.id + '/')) deleteCached(key);
       try {
@@ -164,12 +220,21 @@ export function createIntel({ dir, log = () => {}, fetch = globalThis.fetch, fee
     }
   }
 
+  pruneFeeds();
+  function feed(name) {
+    if (!validFeed(name)) return undefined;
+    const { current, error } = stateFor(name);
+    return { name, at: current?.at ?? null, records: current?.records ?? 0, bytes: current?.bytes ?? 0, ok: Boolean(current && !error), error };
+  }
+
   return {
+    feed,
     update({ signal } = {}) {
       if (updating) return updating;
       updating = (async () => {
         const updated = [], failed = [];
-        for (const name of new Set(feeds())) {
+        pruneFeeds();
+        for (const name of configuredValues()) {
           if (signal?.aborted) break;
           if (!validFeed(name)) { failed.push(name); continue; }
           try {
@@ -183,6 +248,7 @@ export function createIntel({ dir, log = () => {}, fetch = globalThis.fetch, fee
             failed.push(name);
           }
         }
+        pruneFeeds();
         return { updated, failed };
       })().finally(() => { updating = undefined; });
       return updating;
@@ -211,19 +277,10 @@ export function createIntel({ dir, log = () => {}, fetch = globalThis.fetch, fee
     status() {
       // Configured feeds plus feeds still on disk. Lookups for other ecosystems (extension ids, not-downloaded
       // ecosystems) are not feeds and are not listed.
-      const names = new Set(feeds());
-      try {
-        for (const entry of readdirSync(dir, { withFileTypes: true })) {
-          if (!entry.isDirectory() || entry.name === 'tmp') continue;
-          const name = decodeURIComponent(entry.name.replace(/^%(?=(con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\.|$))/iu, ''));
-          if (validFeed(name)) names.add(name);
-        }
-      } catch { /* No snapshots yet. */ }
+      const names = [...new Set([...configured(), ...savedFeeds()])];
       return {
-        feeds: [...names].filter(validFeed).map(name => {
-          const { current, error } = stateFor(name);
-          return { name, at: current?.at ?? null, records: current?.records ?? 0, bytes: current?.bytes ?? 0, ok: Boolean(current && !error), error };
-        }),
+        feeds: names.slice(0, MAX_CONFIGURED).map(feed),
+        feedsTotal: names.length,
         indicators: indicators.count,
       };
     },

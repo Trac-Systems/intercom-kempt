@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Screenshots of the dashboard in mock mode with Playwright's chrome-headless-shell (never the person's Chrome).
 // Serves page/ with the same CSP as src/server.js, so a CSP violation shows up as a console error here.
-// Usage: node scripts/page-shots.mjs [only-substring] [--live URL]
+// Usage: node scripts/page-shots.mjs [only-substring] [--live URL] [--out DIR]
+//   --out DIR       write the shots to DIR instead of page/shots (and do not copy them to Downloads)
 //   PLAYWRIGHT_CORE  path to a playwright-core install (none is added to this repo)
 //   KEMPT_SHELL      path to chrome-headless-shell
 // Writes page/shots/*.png (gitignored), copies them to ~/Downloads/kempt-0.2-shots/ and adds a contact sheet there.
@@ -17,9 +18,11 @@ import { fileURLToPath } from 'node:url';
 const HARD = setTimeout(() => { console.error('page-shots: hard timeout'); process.exit(2); }, 600_000);
 const here = dirname(fileURLToPath(import.meta.url));
 const pageDir = join(here, '..', 'page');
-const out = join(pageDir, 'shots');
-const copyTo = join(homedir(), 'Downloads', 'kempt-0.2-shots');
 const args = process.argv.slice(2);
+const outAt = args.indexOf('--out');
+const outArg = outAt >= 0 ? args.splice(outAt, 2)[1] : null;
+const out = outArg ?? join(pageDir, 'shots');
+const copyTo = outArg ?? join(homedir(), 'Downloads', 'kempt-0.2-shots');
 const liveAt = args.indexOf('--live');
 const live = liveAt >= 0 ? args.splice(liveAt, 2)[1] : null;
 const only = args[0] || '';
@@ -97,13 +100,40 @@ const screens = [
   ['33-space-unplugged', '?mock=1#/space', scrollTo('.k-qitem.k-away'), 'desk'],
   ['34-iframe-resources', '?mock=1#/resources', null, 'frame'],
   ['35-space-drives', '?mock=1#/space'],
+  // Long lists (?mock=many): every screen shows a window with its total and previous/next, never every row.
+  ['m01-home', '?mock=many#/home', null, 'dp'],
+  ['m02-safety', '?mock=many#/safety', null, 'dp'],
+  ['m03-safety-next-page', '?mock=many#/safety', async p => { await p.locator('[aria-label="Next findings"]').first().click(); await wait(400); }, 'dp'],
+  ['m04-safety-pick-all-cap', '?mock=many#/safety', async p => {
+    for (let i = 0; i < 8; i++) { await p.click('.k-pickall .k-check'); await wait(150); await p.locator('[aria-label="Next findings"]').nth(1).click(); await wait(350); }
+    await scrollTo('.k-bulk')(p); }, 'dp'],
+  ['m05-safety-hidden-open', '?mock=many#/safety', async p => { await clickText('Hidden by you')(p); await wait(300); await scrollTo('.k-fold >> nth=1')(p); }, 'dp'],
+  ['m06-space', '?mock=many#/space', async p => { await p.locator('.k-ghead').first().click(); await wait(250); }, 'dp'],
+  ['m07-space-group-page2', '?mock=many#/space', async p => { await p.locator('.k-ghead').first().click(); await wait(200); await p.locator('.k-gitems [aria-label="Next items"]').first().click(); await wait(250); await scrollTo('.k-gitems .k-pager')(p); }, 'dp'],
+  ['m08-space-quarantine', '?mock=many#/space', scrollTo('.k-quar'), 'dp'],
+  ['m09-space-drives-page2', '?mock=many#/space', async p => { await p.locator('[aria-label="Next drives"]').first().click(); await wait(250); }, 'dp'],
+  ['m10-agents', '?mock=many#/agents', null, 'dp'],
+  ['m11-agents-search', '?mock=many#/agents', async p => { await p.fill('.k-agentlist .k-search', 'Agent 12'); await wait(900); }, 'dp'],
+  ['m12-agents-made', '?mock=many#/agents', scrollTo('.k-made'), 'dp'],
+  ['m13-tasks', '?mock=many#/tasks', null, 'dp'],
+  ['m14-tasks-failed', '?mock=many#/tasks', async p => { await p.locator('.k-seg button', { hasText: 'Failed' }).click(); await wait(400); await scrollTo('.k-seg')(p); }, 'dp'],
+  ['m15-computers', '?mock=many#/computers', null, 'dp'],
+  ['m16-computer-alerts', '?mock=many#/computers', async p => { await p.locator('.k-pc-alerts .k-more').first().click(); await p.waitForSelector('.k-drawer .k-row'); await wait(250); }, 'dp'],
+  ['m17-community', '?mock=many#/community', null, 'dp'],
+  ['m18-coverage', '?mock=many#/coverage', null, 'dp'],
+  ['m19-coverage-evidence', '?mock=many#/coverage', async p => { await p.locator('.k-cov .k-more').first().click(); await p.waitForSelector('.k-drawer .k-covrow'); await wait(250); }, 'dp'],
+  ['m20-settings', '?mock=many#/home?settings=1', async p => { await p.waitForSelector('.k-drawer .k-set'); await wait(250); }, 'dp'],
+  ['m21-settings-drives', '?mock=many#/home?settings=1', async p => { await p.waitForSelector('.k-drawer .k-dsets'); await scrollTo('.k-dsets')(p); }, 'dp'],
+  ['m22-resources', '?mock=many#/resources', null, 'dp'],
+  ['m23-space-job-result', '?mock=many&step=5#/space', async p => { await clickText('safely')(p); await p.waitForSelector('.k-job.k-done', { timeout: 60000 }); await wait(300); }, 'dp'],
 ];
 const scenarios = [];
 for (const [name, path, act, v = 'all'] of screens) {
   // dialogs and drawers are fixed overlays: shoot the viewport, not the whole scroll area
-  const overlay = /confirm|preview|copy|settings|more/.test(name);
+  const overlay = /confirm|preview|copy|settings|more|alerts|evidence/.test(name);
   if (v === 'frame') { scenarios.push([name, FRAME, path, act, false, 'dark']); continue; }
   if (v === 'one') { scenarios.push([name, DESK, path, act, false, 'dark']); continue; }
+  if (v === 'dp') { scenarios.push([name, DESK, path, act, false, 'dark'], [name + '-phone', PHONE, path, act, !overlay, 'dark']); continue; }
   if (v !== 'phone') { scenarios.push([name, DESK, path, act, false, 'dark'], [name + '-light', DESK, path, act, false, 'light']); }
   if (v === 'all' || v === 'phone') { scenarios.push([name + '-phone', PHONE, path, act, !overlay, 'dark'], [name + '-phone-light', PHONE, path, act, !overlay, 'light']); }
 }
@@ -174,7 +204,7 @@ try {
   server.close();
 }
 await mkdir(copyTo, { recursive: true });
-for (const f of await readdir(out)) if (f.endsWith('.png')) await copyFile(join(out, f), join(copyTo, f));
+if (copyTo !== out) for (const f of await readdir(out)) if (f.endsWith('.png')) await copyFile(join(out, f), join(copyTo, f));
 if (!live && !only) {
   // Contact sheet: every shot as a labelled thumbnail on one page.
   const names = (await readdir(out)).filter(f => f.endsWith('.png') && f !== 'contact-sheet.png').sort();

@@ -2,33 +2,41 @@
 // and, per finding, what Kempt itself found when it checked again. Kempt never takes the agent's word for it.
 import { h, icon, mount } from '../lib/dom.js';
 import { ago, plural, count } from '../lib/fmt.js';
-import { busy, toast, empty, pill, ask } from '../lib/ui.js';
+import { busy, toast, empty, pill, ask, pager, seg } from '../lib/ui.js';
 import { taskWord, taskLevel, taskOpen, outcomeLine, outcomeWord, TASK_STATES, clock } from '../lib/words.js';
 import { tool } from '../api.js';
-import { data, watch, refresh } from '../app.js';
-import { loading, sectionHead, findingHref, showCopyRequest } from './common.js';
+import { data, watch, refresh, goPage, pageState } from '../app.js';
+import { loading, sectionHead, findingHref, showCopyRequest, lookupFinding } from './common.js';
 
 export function render(main) {
   const paint = () => mount(main, view());
-  const off = watch(['tasks', 'findings', 'status'], paint);
+  const off = watch(['tasks.open', 'tasks.ended', 'findings', 'status'], paint);
   paint();
   return off;
 }
 
+const ENDED = [['done', 'Done'], ['failed', 'Failed'], ['cancelled', 'Cancelled']];
+const rowsOf = d => (Array.isArray(d?.rows) ? d.rows.filter(t => t && t.id) : []);
+// Open and finished tasks are separate 25-card windows; finished ones by state, each with its true count.
 function view() {
-  const tasks = data.tasks;
-  if (!tasks) return loading();
-  const list = (Array.isArray(tasks) ? tasks : []).filter(t => t && t.id).sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0));
-  const open = list.filter(taskOpen);
-  const ended = list.filter(t => !taskOpen(t)).slice(0, 30);
+  const O = data['tasks.open'], E = data['tasks.ended'];
+  if (!O || !E) return loading();
+  const open = rowsOf(O), ended = rowsOf(E);
+  const counts = O.counts ?? E.counts ?? null;
+  const nOpen = O.total ?? open.length;
+  const state = pageState('tasks.ended').state;
+  const nEnded = counts ? ENDED.reduce((n, [s]) => n + (counts[s] ?? 0), 0) : E.total;
   const hub = data.status?.hub?.connected;
+  const pg = (key, d) => pager({ cursor: d.cursor, shown: d.rows.length, total: d.total, next: d.next, limit: pageState(key).limit }, c => goPage(key, { cursor: c }), 'tasks');
   return h('div.k-stack',
-    h('div.k-pagehead', h('h2', open.length ? count(open.length) + ' ' + plural(open.length, 'task') + ' with your agents' : 'Tasks'),
+    h('div.k-pagehead', h('h2', nOpen ? count(nOpen) + ' ' + plural(nOpen, 'task') + ' with your agents' : 'Tasks'),
       h('span.k-muted', 'Kempt checks every result itself')),
-    !list.length ? h('div.k-card', empty('list', 'No tasks yet', 'Use "Let my agent fix this" on a finding, or pick several in Safety or Space. ' +
+    !nOpen && !nEnded && !ended.length ? h('div.k-card', empty('list', 'No tasks yet', 'Use "Let my agent fix this" on a finding, or pick several in Safety or Space. ' +
       (hub ? 'Kempt sends the task to your agent through AgentHub.' : 'Without AgentHub, Kempt gives you the request to paste into your agent.'))) : null,
-    open.length ? h('section.k-stack', sectionHead('Open'), open.map(taskCard)) : null,
-    ended.length ? h('section.k-stack', sectionHead('Finished'), ended.map(taskCard)) : null);
+    open.length ? h('section.k-stack', sectionHead('Open'), open.map(taskCard), pg('tasks.open', O)) : null,
+    nEnded || ended.length ? h('section.k-stack', sectionHead('Finished',
+      seg(ENDED.map(([s, w]) => [s, counts ? w + ' ' + count(counts[s] ?? 0) : w]), state, v => goPage('tasks.ended', { state: v, cursor: 0 }), 'Finished tasks')),
+      ended.length ? ended.map(taskCard) : h('p.k-muted.k-small', 'None.'), pg('tasks.ended', E)) : null);
 }
 
 function steps(t) {
@@ -45,7 +53,6 @@ function waitingLine() {
 }
 
 function taskCard(t) {
-  const findings = data.findings ?? [];
   const ids = Array.isArray(t.findingIds) ? t.findingIds : [];
   const via = t.sentVia === 'agenthub' ? 'Sent through AgentHub' : 'Copied for your agent';
   const head = t.state === 'done' ? outcomeWord(t) : taskWord(t.state);
@@ -71,11 +78,11 @@ function taskCard(t) {
     waiting && t.sentVia === 'agenthub' ? h('p.k-muted', waitingLine()) : null,
     t.note ? h('p.k-note', { title: 'Written by the agent' }, '“' + t.note + '”') : null,
     h('div.k-tfind', shown.map(id => {
-      const f = findings.find(x => x.id === id);
+      const { f, gone } = lookupFinding(id);
       const [l, words] = outcomeLine(t, id);
       return h('div.k-trow',
         h('span.k-dot.k-' + l),
-        f ? h('a.k-t', { href: findingHref(f) }, h('b', f.title)) : h('span.k-t', h('b.k-dim', t.perFinding?.[id] === 'fixed' ? 'Fixed and gone from the list' : 'A finding that is gone now')),
+        f ? h('a.k-t', { href: findingHref(f) }, h('b', f.title)) : h('span.k-t', h('b.k-dim', t.perFinding?.[id] === 'fixed' ? 'Fixed and gone from the list' : gone ? 'A finding that is gone now' : 'A finding Kempt found')),
         h('small.k-' + (l === 'off' ? 'muted' : l), words));
     }), ids.length > shown.length ? h('small.k-dim', '+ ' + (ids.length - shown.length) + ' more') : null),
     t.verifiedAt && t.state === 'done' ? h('small.k-muted', icon('check', 'k-xs'), ' Checked by Kempt at ' + clock(t.verifiedAt)) : null,

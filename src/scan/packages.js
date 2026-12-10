@@ -394,13 +394,16 @@ export function summarise(raw, now, home) {
     const key = f.expert.ecosystem + '\0' + f.expert.name;
     const sev = worst(f.expert.advisories ?? []);
     const target = active ? (sev <= 1 ? perPackage : minorActive) : old;
-    const e = target.get(key) ?? { ecosystem: f.expert.ecosystem, name: f.expert.name, places: [], advisories: new Map(), paths: new Set(), fixes: [], affected: [], sev: 4 };
+    const e = target.get(key) ?? { ecosystem: f.expert.ecosystem, name: f.expert.name, places: [], advisories: new Map(), paths: new Set(), fixes: [], fixesTotal: 0, affected: [], sev: 4 };
     e.places.push(f.expert.scope);
-    if (e.affected.length < 50) e.affected.push({ scope: f.expert.scope, versions: f.expert.versions,
-      modifiedAt: f.expert.modifiedAt, paths: f.paths, evidence: f.expert.advisories.flatMap(a => a.evidence ?? []) });
+    if (e.affected.length < 50) e.affected.push({ scope: f.expert.scope, versions: f.expert.versions.slice(0, 25), versionsTotal: f.expert.versionsTotal ?? f.expert.versions.length,
+      modifiedAt: f.expert.modifiedAt, paths: f.paths, evidence: [...new Set(f.expert.advisories.flatMap(a => a.evidence ?? []))].slice(0, 4) });
     for (const a of f.expert.advisories ?? []) e.advisories.set(a.id, a);
     for (const p of f.paths) if (e.paths.size < 50) e.paths.add(p);
-    if (f.fix && e.fixes.length < 20) e.fixes.push({ place: f.expert.scope, fix: f.fix });
+    if (f.fix) {
+      e.fixesTotal++;
+      if (e.fixes.length < 20) e.fixes.push({ place: f.expert.scope, fix: f.fix });
+    }
     e.sev = Math.min(e.sev, sev);
     target.set(key, e);
   }
@@ -418,8 +421,9 @@ export function summarise(raw, now, home) {
       detail: examples(e) + (e.places.length > 3 ? ' and ' + (e.places.length - 3) + ' more places' : '') +
         '. ' + (advisories.length === 1 ? 'A published report describes the issue.' : advisories.length + ' published reports describe the issues.'),
       paths: [...e.paths],
-      expert: { ecosystem: e.ecosystem, name: e.name, places: e.places.slice(0, 100), affected: e.affected, fixes: e.fixes, advisories: advisories.slice(0, 50).map(a => ({ id: a.id, severity: a.severity, summary: a.summary, fixed: a.fixed, versions: a.versions, url: a.url })) },
-      fix: e.fixes[0] ? e.fixes[0].fix + (e.fixes.length > 1 ? ` (and the same in ${e.fixes.length - 1} more place${e.fixes.length > 2 ? 's' : ''}; see expert details)` : '') : 'Update it to a fixed version.',
+      expert: { ecosystem: e.ecosystem, name: e.name, places: e.places.slice(0, 100), placesTotal: e.places.length, affected: e.affected, affectedTotal: e.places.length,
+        fixes: e.fixes, fixesTotal: e.fixesTotal, advisoriesTotal: advisories.length, advisories: advisories.slice(0, 50).map(a => ({ id: a.id, severity: a.severity, summary: a.summary, fixed: a.fixed, fixedTotal: a.fixedTotal, versions: a.versions, versionsTotal: a.versionsTotal, url: a.url })) },
+      fix: e.fixes[0] ? e.fixes[0].fix + (e.fixesTotal > 1 ? ` (and the same in ${e.fixesTotal - 1} more place${e.fixesTotal > 2 ? 's' : ''}; see expert details)` : '') : 'Update it to a fixed version.',
     });
   }
   const summary = (map, kindKey, title, detail) => {
@@ -429,7 +433,7 @@ export function summarise(raw, now, home) {
     out.push({ id: findingId('packages', 'advisory', kindKey), kind: 'advisory', level: 'info', title: title(list.length, places.size),
       detail: list.slice(0, 2).map(examples).join(' · ') + '. ' + detail,
       paths: [...new Set(list.flatMap(e => [...e.paths]))].slice(0, 50),
-      expert: { packages: list.slice(0, 300).map(e => ({ ecosystem: e.ecosystem, name: e.name, worst: SEVERITY[e.sev], reports: e.advisories.size, places: e.places.length, affected: e.affected, fixes: e.fixes })), total: list.length, places: places.size } });
+      expert: { packages: list.slice(0, 300).map(e => ({ ecosystem: e.ecosystem, name: e.name, worst: SEVERITY[e.sev], reports: e.advisories.size, places: e.places.length, affected: e.affected, affectedTotal: e.places.length, fixes: e.fixes, fixesTotal: e.fixesTotal })), total: list.length, places: places.size } });
   };
   summary(minorActive, 'summary-active-minor', (n, p) => `${n} package${n > 1 ? 's' : ''} in active projects with minor published issues`,
     'Medium or low severity only. Worth updating when you next work on these projects.');

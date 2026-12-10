@@ -2,9 +2,10 @@
 // reputation and verdicts, and what the community asks about that Kempt cannot check yet.
 import { h, icon, mount } from '../lib/dom.js';
 import { ago, plural, count } from '../lib/fmt.js';
-import { pill, empty, tipDot } from '../lib/ui.js';
+import { pill, empty, tipDot, pager } from '../lib/ui.js';
+import { PAGE } from '../lib/paging.js';
 import { repMeter, verdictCounts } from '../lib/words.js';
-import { data, watch, machine } from '../app.js';
+import { data, watch, machine, goPage, pageState } from '../app.js';
 import { loading, sectionHead } from './common.js';
 
 export function render(main) {
@@ -21,12 +22,14 @@ function view() {
   const c = data.community;
   if (!c) return loading();
   if (!c.on) return off(c);
-  const tips = (Array.isArray(c.tips) ? c.tips : []).filter(t => t && t.key).sort((a, b) => (b.matches ? 1 : 0) - (a.matches ? 1 : 0) || (b.at ?? 0) - (a.at ?? 0));
+  const tips = (Array.isArray(c.tips) ? c.tips : []).filter(t => t && t.key).slice(0, PAGE).sort((a, b) => (b.matches ? 1 : 0) - (a.matches ? 1 : 0) || (b.at ?? 0) - (a.at ?? 0));
   const gaps = (Array.isArray(c.gaps) ? c.gaps : []).filter(g => g && g.gap);
   const run = c.lastRun;
+  const nTips = Number.isSafeInteger(c.tipsTotal) ? c.tipsTotal : tips.length;
   const matching = tips.filter(t => t.matches).length;
+  const st = pageState('community');
   return h('div.k-stack',
-    h('div.k-pagehead', h('h2', 'Community'), h('span.k-muted', tips.length ? count(tips.length) + ' ' + plural(tips.length, 'tip') + (matching ? ' · ' + matching + ' ' + plural(matching, 'matches', 'match') + ' this ' + machine().noun : '') : 'no tips yet')),
+    h('div.k-pagehead', h('h2', 'Community'), h('span.k-muted', nTips ? count(nTips) + ' ' + plural(nTips, 'tip') + (matching && nTips <= tips.length ? ' · ' + matching + ' ' + plural(matching, 'matches', 'match') + ' this ' + machine().noun : '') : 'no tips yet')),
     h('section.k-card.k-pad.k-run',
       h('div.k-vh', icon('globe', 'k-s'), h('span.k-label', 'Last run'), h('span.k-sp'), run?.at ? h('small.k-muted', ago(run.at)) : null),
       run ? [
@@ -36,8 +39,9 @@ function view() {
       scheduleLine(c)),
     h('section.k-card.k-list',
       sectionHead('Tips', tipDot('Posts from the Kempt community on Rocket. They are only reports: Kempt never runs or installs anything a post says. A confirmed tip can only add a warning.')),
-      tips.length ? tips.map(tipRow) : empty('globe', 'No tips yet', 'Tips show up here after your agent reads the community feed.')),
-    gaps.length ? gapsCard(gaps) : null,
+      tips.length ? tips.map(tipRow) : empty('globe', 'No tips yet', 'Tips show up here after your agent reads the community feed.'),
+      pager({ cursor: st.tipsCursor, shown: tips.length, total: nTips, next: c.tipsNext, limit: st.limit }, cur => goPage('community', { tipsCursor: cur }), 'tips')),
+    gaps.length ? gapsCard(c) : null,
     h('div.k-rule', icon('lock', 'k-s'), h('p', h('b', 'Shared without anything personal. '), 'Posts never contain paths, user or computer names, or keys. Kempt itself never goes online for this: your agent does, through AgentHub and Rocket.')));
 }
 
@@ -57,11 +61,16 @@ function scheduleLine(c) {
   return h('p.k-small.k-muted', icon('clock', 'k-xs'), ' Runs every ' + s.everyHours + ' h with ' + (AGENT[s.agent] ?? s.agent) + when);
 }
 
-export function gapsCard(gaps) {
+/** What the community asks about that Kempt cannot check: 25 rows at a time (Community and Coverage). */
+export function gapsCard(c) {
+  const gaps = (Array.isArray(c?.gaps) ? c.gaps : []).filter(g => g && g.gap).slice(0, PAGE);
+  const st = pageState('community');
+  const total = Number.isSafeInteger(c?.gapsTotal) ? c.gapsTotal : gaps.length;
   return h('section.k-card.k-list',
     sectionHead('Asked about, Kempt cannot check yet', tipDot('Things the community reports that Kempt has no check for. They show where Kempt should look next.')),
     gaps.map(g => h('div.k-row', h('span.k-gicon', icon('radar')), h('div.k-t', h('b', g.gap), g.example ? h('small', g.example) : null),
-      h('small.k-muted.k-num', count(g.count ?? 1) + ' ' + plural(g.count ?? 1, 'tip')))));
+      h('small.k-muted.k-num', count(g.count ?? 1) + ' ' + plural(g.count ?? 1, 'tip')))),
+    pager({ cursor: st.gapsCursor, shown: gaps.length, total, next: c?.gapsNext, limit: st.limit }, cur => goPage('community', { gapsCursor: cur }), 'gaps'));
 }
 
 function meter(rep) {

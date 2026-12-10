@@ -5,7 +5,7 @@ import { setImmediate as tick } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { gunzipSync, gzip as gzipCallback } from 'node:zlib';
 import { readZip } from './zip.js';
-import { compactRecords } from './advisories.js';
+import { compactRecords, validateRecordCounts } from './advisories.js';
 
 const gzip = promisify(gzipCallback);
 const BUCKETS = 512;
@@ -140,7 +140,9 @@ export function packageRecords(bucket, name) {
     from = bucket.indexOf(10, start);
     if (from < 0 || bucket[from - 1] !== 93) throw new Error('The local advisory list is damaged');
     if (start === 0 || bucket[start - 1] === 10) {
-      records.push(JSON.parse(bucket.toString('utf8', start + prefix.length, from - 1)));
+      const record = JSON.parse(bucket.toString('utf8', start + prefix.length, from - 1));
+      validateRecordCounts(record);
+      records.push(record);
     }
     from++;
   }

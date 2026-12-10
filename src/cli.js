@@ -1,3 +1,4 @@
+import { listPage, namedPage } from './list-page.js';
 import { randomBytes } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { homedir } from 'node:os';
@@ -10,14 +11,15 @@ import { serveMcp } from './mcp.js';
 import { INSTRUCTIONS } from './workflow-instructions.js';
 import { workflowPrompts } from './workflow-prompts.js';
 import { serve } from './server.js';
-import { TOOLS } from './tools.js';
+import { findingsPage, TOOLS } from './tools.js';
 import { bytesLabel } from './finding-text.js';
 import { windowsNodeProblem } from './private-file.js';
 
 const help = `kempt start [--data DIR] [--port PORT]
 kempt stop | status | health | open [--json --for agent-hub] | mcp [--for agent-hub] | verify | version
 kempt check-in --agent NAME [--data DIR]
-kempt scan [CHECK] [--data DIR]     one-off scan without the app running (prints findings as JSON)`;
+kempt scan [CHECK] [--data DIR] [--limit N] [--findings-cursor N] [--coverage-cursor N]
+     one-off scan without the app running (prints findings and coverage as JSON)`;
 
 function port(v) {
   if (v === undefined) return;
@@ -40,9 +42,23 @@ export async function openBrowser(url) {
   });
 }
 
+export function scanOutput(app, findingsArgs, coverageArgs = {}) {
+  const { findings, total: findingsTotal, next: findingsNext, counts, truncated } = findingsPage(app.store, findingsArgs);
+  const limit = coverageArgs.limit ?? 50;
+  const runs = Object.fromEntries(Object.entries(app.runs).map(([id, run]) => [id, {
+    ...run, coverage: run.coverage.slice(0, limit), coverageTruncated: run.coverageTotal > limit,
+  }]));
+  const allCoverage = app.coverage();
+  const coverage = namedPage('coverage', listPage(allCoverage, coverageArgs));
+  const coverageTotal = app.coverageSummary().total;
+  return { findings, findingsTotal, findingsNext, counts, findingsTruncated: Boolean(truncated),
+    ...coverage, coverageTotal, coverageTruncated: coverageTotal > allCoverage.length, runs };
+}
+
 export async function main(argv) {
   const { positionals: [command, arg], values } = parseArgs({ args: argv, allowPositionals: true, options: {
-    data: { type: 'string' }, port: { type: 'string' }, for: { type: 'string' }, agent: { type: 'string' }, help: { type: 'boolean' }, json: { type: 'boolean' } } });
+    data: { type: 'string' }, port: { type: 'string' }, for: { type: 'string' }, agent: { type: 'string' }, limit: { type: 'string' },
+    'findings-cursor': { type: 'string' }, 'coverage-cursor': { type: 'string' }, help: { type: 'boolean' }, json: { type: 'boolean' } } });
   if (!command || values.help) { console.log(help); return; }
   const dataDir = resolve(values.data ?? process.env.KEMPT_DATA ?? join(homedir(), '.intercom-kempt'));
   const out = v => console.log(JSON.stringify(v));
@@ -58,10 +74,19 @@ export async function main(argv) {
       return;
     }
     case 'scan': {
+      const number = name => {
+        if (values[name] === undefined) return;
+        if (!/^\d+$/u.test(values[name])) throw new Error('Invalid --' + name);
+        return Number(values[name]);
+      };
+      const findingsArgs = { limit: number('limit'), cursor: number('findings-cursor') };
+      const coverageArgs = { limit: findingsArgs.limit, cursor: number('coverage-cursor') };
+      listPage([], findingsArgs);
+      listPage([], coverageArgs);
       const app = await startApp({ dataDir, noSchedule: true, scanners: arg ? [arg] : undefined });
       try {
         if (arg) await app.scan(arg); else await app.scanAll();
-        out({ findings: app.store.list({ includeIgnored: true }), coverage: app.coverage(), runs: app.runs });
+        out(scanOutput(app, findingsArgs, coverageArgs));
       } finally { await app.close(); }
       return;
     }

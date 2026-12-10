@@ -3,22 +3,26 @@
 // browser drill-down (Firefox by site; Chrome/Safari point to their own task manager) and where its disk space is.
 import { h, s, icon, mount } from '../lib/dom.js';
 import { ago, size, dayMonth, tidyPath, isNum, plural, count, pressure } from '../lib/fmt.js';
-import { seg, tipDot, expertTable, expander, busy, empty } from '../lib/ui.js';
+import { seg, tipDot, expertTable, expander, busy, empty, pager } from '../lib/ui.js';
 import { programKind, programName, aboutMem, diskSize, programFacts, roleWords, browserLine, diskParts, sparkPoints, coveredBy, DISK_PARTS } from '../lib/resources.js';
 import { tool } from '../api.js';
-import { data, watch, visible, go, startSetAside, currentJob } from '../app.js';
+import { data, watch, go, startSetAside, currentJob, goPage } from '../app.js';
+import { BATCH, windowOf } from '../lib/paging.js';
+const FOLDERS = 15, LINKS = 20;
 import { loading, jobCard, findingHref } from './common.js';
 
 const ABOUT = 'Memory numbers are estimates. Programs share some memory, and the shared part counts once for every program that uses it, so the numbers can add up to more than this computer has.';
 const CPU = 'How busy the program kept the processor over the last minutes. 100 % is one full core; above that it used more than one.';
-let mine = new Set(); // findings this page started setting aside (its job card shows here)
+let mine = new Set(); // the one batch (500 at most) this page started setting aside; its job card shows here
+const partAt = new Map(); // part kind -> [folder cursor, finding cursor]
+let rerender = () => {};
 const PARTIAL = 'Some folders could only be measured in part, so the real size is bigger than shown.';
 
 export function render(main, route) {
   const tab = route.q.tab === 'disk' ? 'disk' : 'memory';
   if (route.arg) return programPage(main, route.arg, tab);
   const paint = () => mount(main, listView(tab));
-  const off = watch(['usageMemory', 'usageDisk', 'status', 'findings'], paint);
+  const off = watch(['usageMemory', 'usageDisk', 'status', 'space'], paint);
   paint();
   return off;
 }
@@ -50,7 +54,9 @@ function listView(tab) {
     !(key in data) ? loading()
       : !programs.length ? h('div.k-card', empty(tab === 'memory' ? 'chip' : 'disk', 'Not measured yet',
         tab === 'memory' ? 'Kempt measures running programs every two minutes.' : 'Kempt measures programs’ folders a few times a day.'))
-        : h('section.k-card.k-list.k-prog-list', programs.map(p => tab === 'memory' ? memoryRow(p, programs[0].bytes) : diskRow(p, programs[0].bytes))));
+        : h('section.k-card.k-list.k-prog-list', programs.map(p => tab === 'memory' ? memoryRow(p, u.topBytes ?? programs[0].bytes) : diskRow(p, u.topBytes ?? programs[0].bytes)),
+          'cursor' in u ? pager({ cursor: u.cursor, shown: programs.length, total: u.listed ?? u.total, next: u.next, limit: 40 }, c => goPage(key, { cursor: c }), 'programs')
+            : u.total > programs.length ? h('div.k-pager', h('small.k-dim.k-num', 'Top ' + count(programs.length) + ' of ' + count(u.total))) : null));
 }
 
 function memoryHead(u) {
@@ -110,12 +116,14 @@ function programPage(main, id, tab) {
   let detail = null, error = null, gone = false;
   const fetchIt = () => tool('program', { id }).then(r => { detail = r; error = null; paint(); }, e => { if (e.code === 'not_found') gone = true; else error = e; paint(); });
   const paint = () => mount(main, programView(id, tab, detail, error, gone));
+  partAt.clear();
+  rerender = paint;
   // Re-read when a new measurement arrives; repaint when findings or a set-aside job change.
   const off = watch(['usageMemory', 'usageDisk'], fetchIt);
-  const off2 = watch(['findings', 'jobs', 'status'], paint);
+  const off2 = watch(['space', 'jobs', 'status'], paint);
   paint();
   fetchIt();
-  return () => { off(); off2(); };
+  return () => { off(); off2(); rerender = () => {}; };
 }
 
 function programView(id, tab, d, error, gone) {
@@ -181,7 +189,7 @@ function diskSection(dk) {
   const home = data.status?.machine?.home;
   const parts = diskParts(dk);
   const comps = Array.isArray(dk.components) ? dk.components : [];
-  const findings = visible(data.findings);
+  const findings = Array.isArray(data.space?.rows) ? data.space.rows : [];
   const cover = coveredBy(comps, findings);
   const coverBytes = cover.reduce((n, f) => n + (f.bytes || 0), 0);
   const job = currentJob('set_aside');
@@ -190,7 +198,7 @@ function diskSection(dk) {
   let action = null;
   if (cover.length) {
     const btn = h('button.k-btn.k-sec', { type: 'button', disabled: running }, icon('archive', 'k-s'), 'Set aside caches (' + size(coverBytes) + ')');
-    btn.addEventListener('click', () => busy(btn, () => { mine = new Set(cover.map(f => f.id)); return startSetAside(cover); }));
+    btn.addEventListener('click', () => busy(btn, async () => { const batch = cover.slice(0, BATCH.setAside); mine = new Set(batch.map(f => f.id)); await startSetAside(batch); if (currentJob('set_aside')?.finished !== false) mine = new Set(); }));
     action = h('div.k-pact', btn,
       h('small.k-muted', count(cover.length) + ' ' + plural(cover.length, 'item') + ' Kempt already found in Space. ' + (cover.length === 1 ? 'It goes to quarantine first, so you can put it back.' : 'They go to quarantine first, so you can put them back.')));
   }
@@ -201,11 +209,16 @@ function diskSection(dk) {
     h('div.k-parts', parts.map(([k, w, b]) => {
       const folders = comps.filter(c => c.kind === k);
       const inPart = coveredBy(folders, findings, [k]);
+      const [fAt, lAt] = partAt.get(k) ?? [0, 0];
+      const fw = windowOf(folders, fAt, FOLDERS), lw = windowOf(inPart, lAt, LINKS);
+      const move = (i, c) => { const cur = partAt.get(k) ?? [0, 0]; cur[i] = c; partAt.set(k, cur); rerender(); };
       return h('div.k-partrow',
         h('div.k-parth', h('i.k-part.k-p-' + k), h('b', w), h('span.k-sp'), h('b.k-num', diskSize(b, folders.some(c => c.partial)))),
-        folders.map(c => h('div.k-folder', h('span.k-mono.k-ellipsis', { title: c.path }, tidyPath(c.path, home)), h('span.k-sp'),
+        fw.rows.map(c => h('div.k-folder', h('span.k-mono.k-ellipsis', { title: c.path }, tidyPath(c.path, home)), h('span.k-sp'),
           folders.length > 1 ? h('small.k-num.k-muted', diskSize(c.bytes, c.partial)) : null)),
-        inPart.length && k !== 'cache' && k !== 'logs' ? inPart.map(f => h('a.k-more', { href: findingHref(f) }, f.title + ' · ' + size(f.bytes), icon('right', 'k-xs')))
+        pager({ cursor: fw.cursor, shown: fw.rows.length, total: fw.total, limit: FOLDERS }, c => move(0, c), 'folders'),
+        inPart.length && k !== 'cache' && k !== 'logs' ? [lw.rows.map(f => h('a.k-more', { href: findingHref(f) }, f.title + ' · ' + size(f.bytes), icon('right', 'k-xs'))),
+          pager({ cursor: lw.cursor, shown: lw.rows.length, total: lw.total, limit: LINKS }, c => move(1, c), 'findings')]
           : inPart.length ? h('small.k-ok', icon('check', 'k-xs'), ' Kempt can set ' + plural(inPart.length, 'this', 'these') + ' aside') : null);
     })),
     showJob ? jobCard(job) : action,

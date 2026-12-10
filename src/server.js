@@ -33,7 +33,7 @@ export function proof(hash, port, kind, id, challenge) {
 }
 
 
-async function body(req) {
+export async function body(req, keys) {
   need(/^application\/json(?:[;\s]|$)/iu.test(req.headers['content-type'] ?? ''), 'unsupported_media_type', 'Send application/json');
   need(Number(req.headers['content-length'] ?? 0) <= limit, 'too_large', 'Request body is too large');
   const chunks = []; let size = 0;
@@ -45,6 +45,7 @@ async function body(req) {
   let value;
   try { value = JSON.parse(Buffer.concat(chunks).toString() || '{}'); } catch { throw new ApiError('invalid_argument', 'Invalid JSON body'); }
   need(value && typeof value === 'object' && !Array.isArray(value), 'invalid_argument', 'Send a JSON object');
+  if (keys) need(Object.keys(value).every(key => keys.includes(key)), 'invalid_argument', 'Unexpected request field');
   return value;
 }
 
@@ -60,6 +61,11 @@ async function page(res, pathname, head) {
   need(data, 'not_found', 'Not found');
   res.writeHead(200, { 'content-type': type, 'content-length': data.length });
   res.end(head ? undefined : data);
+}
+
+export function writeEventFrame(res, text) {
+  if (res.writableLength + Buffer.byteLength(text) > 65536) res.destroy();
+  else res.write(text);
 }
 
 export async function serve(market, { port = 7461, dataDir, stop, hubOrigin = process.env.AGENT_HUB_ORIGIN } = {}) {
@@ -97,8 +103,8 @@ export async function serve(market, { port = 7461, dataDir, stop, hubOrigin = pr
   }
   const json = (res, code, result) => { res.writeHead(code, { 'content-type': 'application/json; charset=utf-8' }); res.end(JSON.stringify(result)); };
   const ok = (res, data) => json(res, 200, { ok: true, data });
-  const event = (res, name, data) => { if (res.writableLength > 65536) return res.destroy(); res.write('id: ' + revision + '\nevent: ' + name + '\ndata: ' + JSON.stringify(data) + '\n\n'); };
-  const heartbeat = setInterval(() => { for (const r of streams.keys()) r.write(': heartbeat\n\n'); }, 15_000).unref();
+  const event = (res, name, data) => writeEventFrame(res, 'id: ' + revision + '\nevent: ' + name + '\ndata: ' + JSON.stringify(data) + '\n\n');
+  const heartbeat = setInterval(() => { for (const r of streams.keys()) writeEventFrame(r, ': heartbeat\n\n'); }, 15_000).unref();
   const changed = area => {
     pending.add(area);
     timer ??= setTimeout(() => {
@@ -136,7 +142,7 @@ export async function serve(market, { port = 7461, dataDir, stop, hubOrigin = pr
         return ok(res, { proof: proof(h, bound, kind, id, challenge) });
       }
       if (path === api + 'session' && method === 'POST') {
-        const { ticket } = await body(req);
+        const { ticket } = await body(req, ['ticket']);
         const item = typeof ticket === 'string' && nonce.test(ticket) && tickets.get(ticket);
         need(item && item.expires > Date.now(), 'unauthorized', 'The dashboard ticket expired or was already used');
         tickets.delete(ticket);
@@ -149,15 +155,15 @@ export async function serve(market, { port = 7461, dataDir, stop, hubOrigin = pr
       need(caller, 'unauthorized', 'Local authorization required');
       if (caller.kind === 'stop') {
         need(path === api + 'stop' && method === 'POST', 'forbidden', 'Stop credential has one operation');
-        await body(req); res.on('finish', stop); return ok(res, { stopped: true });
+        await body(req, []); res.on('finish', stop); return ok(res, { stopped: true });
       }
       if (path === api + 'ticket' && method === 'POST') {
         need(caller.kind === 'owner', 'forbidden', 'Owner authorization required');
-        await body(req);
+        await body(req, []);
         return ok(res, newTicket(host));
       }
       if (path === api + 'session/end' && method === 'POST') {
-        await body(req); sessions.delete(auth.session); res.setHeader('set-cookie', setCookie('', 0)); return ok(res, {});
+        await body(req, []); sessions.delete(auth.session); res.setHeader('set-cookie', setCookie('', 0)); return ok(res, {});
       }
       if (path === api + 'status' && method === 'GET') return ok(res, { ...market.status(), port: bound });
       if (path === api + 'tools' && method === 'GET') return ok(res, { tools: toolsFor(caller) });

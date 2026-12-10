@@ -71,6 +71,19 @@ function isMalicious(specific) {
     || Object.hasOwn(specific, 'malicious-packages-origins');
 }
 
+const MAX_RANGES = 1000;
+const MAX_EVENTS = 10_000;
+const MAX_VERSIONS = 10_000;
+const MAX_FIXED = 10_000;
+const MAX_ALIASES = 25;
+const overflow = () => { throw new Error('The advisory entry exceeds the record count limits'); };
+
+export function validateRecordCounts(record) {
+  if (record.ranges.length > MAX_RANGES || record.versions.length > MAX_VERSIONS || record.fixed.length > MAX_FIXED ||
+      record.ranges.some(range => range.events.length > MAX_EVENTS) ||
+      record.ranges.reduce((sum, range) => sum + range.events.length, 0) > MAX_EVENTS) overflow();
+}
+
 function rangesOf(value) {
   const ranges = [];
   for (const range of array(value)) {
@@ -80,10 +93,14 @@ function rangesOf(value) {
       if (!event || Object.keys(event).length !== 1) continue;
       const [key, version] = Object.entries(event)[0];
       if (['introduced', 'fixed', 'last_affected', 'limit'].includes(key) && typeof version === 'string' && version.length && version.length <= 256) {
+        if (events.length >= MAX_EVENTS) overflow();
         events.push({ [key]: version });
       }
     }
-    if (events.length) ranges.push({ type: range.type, events });
+    if (events.length) {
+      if (ranges.length >= MAX_RANGES) overflow();
+      ranges.push({ type: range.type, events });
+    }
   }
   return ranges;
 }
@@ -94,6 +111,7 @@ export function compactRecords(ecosystem, advisory) {
     throw new Error('The advisory archive contains an invalid entry');
   }
   const packages = new Map();
+  const aliases = unique(strings(advisory.aliases));
   for (const affected of array(advisory.affected)) {
     if (affected?.package?.ecosystem !== ecosystem) continue;
     const name = packageName(ecosystem, affected.package.name);
@@ -109,11 +127,12 @@ export function compactRecords(ecosystem, advisory) {
       existing.fixed = unique([...existing.fixed, ...fixed]);
       if (RANK.indexOf(level) > RANK.indexOf(existing.severity)) existing.severity = level;
       existing.malicious ||= malicious;
+      validateRecordCounts(existing);
       continue;
     }
-    packages.set(name, {
+    const record = {
       id: advisory.id,
-      aliases: strings(advisory.aliases),
+      aliases: aliases.slice(0, MAX_ALIASES), aliasesTotal: aliases.length,
       summary: typeof advisory.summary === 'string' ? advisory.summary.replace(/\s+/gu, ' ').trim().slice(0, 200) : '',
       severity: level,
       malicious,
@@ -121,7 +140,9 @@ export function compactRecords(ecosystem, advisory) {
       ranges,
       versions: unique(strings(affected.versions)),
       fixed: unique(fixed),
-    });
+    };
+    validateRecordCounts(record);
+    packages.set(name, record);
   }
   return packages;
 }
@@ -156,6 +177,15 @@ function matchedRanges(ecosystem, version, ranges) {
   return { matches, fixes: unique(fixes) };
 }
 
+export function advisoryEvidence(report) {
+  const { fixed, versions, aliases, ...fields } = report;
+  return { ...fields,
+    ...(Array.isArray(fixed) ? { fixed: fixed.slice(0, 25), fixedTotal: Math.max(fixed.length, report.fixedTotal ?? 0) } : {}),
+    ...(Array.isArray(versions) ? { versions: versions.slice(0, 25), versionsTotal: Math.max(versions.length, report.versionsTotal ?? 0) } : {}),
+    ...(Array.isArray(aliases) ? { aliases: aliases.slice(0, 25), aliasesTotal: Math.max(aliases.length, report.aliasesTotal ?? 0) } : {}),
+  };
+}
+
 export function matchAdvisory(ecosystem, version, record) {
   if (record.withdrawn) return null;
   let fixed = record.fixed;
@@ -166,7 +196,7 @@ export function matchAdvisory(ecosystem, version, record) {
     fixed = ranges.matches ? ranges.fixes : fixed.filter(target => compareVersions(ecosystem, version, target) === -1);
   }
   return {
-    id: record.id, aliases: [...record.aliases], summary: record.summary,
+    id: record.id, aliases: record.aliases.slice(0, MAX_ALIASES), aliasesTotal: record.aliasesTotal ?? record.aliases.length, summary: record.summary,
     severity: record.severity, malicious: record.malicious, withdrawn: record.withdrawn,
     fixed: [...fixed], url: 'https://osv.dev/vulnerability/' + encodeURIComponent(record.id), source: 'osv',
   };

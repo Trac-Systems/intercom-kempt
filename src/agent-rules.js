@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { closeSync, constants, fstatSync, fsyncSync, ftruncateSync, lstatSync, openSync, readSync, writeSync,
-  realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+  realpathSync, readdirSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { chmodSync, mkdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -9,6 +9,10 @@ import { readJsonOr, writeJson } from './files.js';
 import { openPrivateRead, sameIdentity, windowsLstat } from './private-file.js';
 import { canonicalPathMatches, overlaps, within } from './path-scope.js';
 
+const BACKUPS = 300;
+const BACKUPS_PER_AGENT = 10;
+const START_GROUPS = 100;
+const backupName = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\.json$/u;
 const begin = '<!-- kempt:begin -->';
 const end = '<!-- kempt:end -->';
 const legacyBlock = [
@@ -181,6 +185,32 @@ export function createAgentRules({ dataDir, platform, settings, inventory, seen,
   } catch { /* hooks fall back to `kempt` on the PATH */ }
   const registryFile = join(dataDir, 'agent-rules.json');
   const managed = readJsonOr(registryFile, {});
+  const backupDir = join(dataDir, 'backups');
+  function pruneBackups(reserve, agent) {
+    let files;
+    try { files = readdirSync(backupDir, { withFileTypes: true }); }
+    catch (error) { if (error.code === 'ENOENT') return; throw error; }
+    const protectedPaths = new Set(Object.values(managed).map(row => row?.backup));
+    const backups = files.filter(entry => entry.isFile() && backupName.test(entry.name)).map(entry => {
+      const file = join(backupDir, entry.name);
+      let row;
+      try { row = readJsonOr(file, null); } catch { /* retain unverifiable files */ }
+      return { file, agent: row?.agent, at: row?.at ?? 0, protected: protectedPaths.has(file) || !row };
+    }).sort((a, b) => Number(b.protected) - Number(a.protected) || b.at - a.at || b.file.localeCompare(a.file));
+    const counts = new Map(reserve ? [[agent, reserve]] : []);
+    let retained = reserve;
+    for (const backup of backups) {
+      const count = counts.get(backup.agent) ?? 0;
+      if (backup.protected || retained < BACKUPS && count < BACKUPS_PER_AGENT) {
+        retained++;
+        counts.set(backup.agent, count + 1);
+      } else unlinkSync(backup.file);
+    }
+    if (reserve && (retained > BACKUPS || counts.get(agent) > BACKUPS_PER_AGENT)) {
+      throw fault('The Kempt backup list is full of active records.');
+    }
+  }
+  pruneBackups(0);
   const found = () => inventory().agents ?? [];
   const effective = agent => {
     const defaults = fallback(agent, platform);
@@ -303,6 +333,9 @@ export function createAgentRules({ dataDir, platform, settings, inventory, seen,
       const present = startCommandPresent(parsed, group);
       if (present === add) return { ok: true, agent: id, file: path, present };
       if (add) {
+        if ((parsed.hooks?.SessionStart?.length ?? 0) >= START_GROUPS) {
+          throw fault('This agent already has the maximum of 100 session-start groups.');
+        }
         patch = newHook(group, parsed, source);
         patch.offset += bom;
         if (!text) patch = { offset: 0, insert: original.slice(0, patch.offset) + patch.insert + original.slice(patch.offset) };
@@ -318,7 +351,8 @@ export function createAgentRules({ dataDir, platform, settings, inventory, seen,
     if (kind === 'hook' && next !== null) settingsJson(next);
     if (next !== null && Buffer.byteLength(next) > maxFile) throw fault('The agent settings file is too large to update safely.');
 
-    const backup = join(dataDir, 'backups', randomUUID() + '.json');
+    pruneBackups(1, id);
+    const backup = join(backupDir, randomUUID() + '.json');
     // Keep an inverse of the Kempt edit only. Existing credentials stay in their original file.
     // The fallback removal can include whitespace or braces belonging to the matching Kempt hook only.
     writeJson(backup, { agent: id, file: path, kind, at: now(), previousHash: digest(text), created: !before.st,
@@ -376,7 +410,7 @@ export function createAgentRules({ dataDir, platform, settings, inventory, seen,
     add: operation('rule', true), remove: operation('rule', false),
     addHook: operation('hook', true), removeHook: operation('hook', false),
     list() {
-      const checked = Object.values(seen());
+      const checked = Object.values(seen()).sort((a, b) => b.lastSeen - a.lastSeen || a.name.localeCompare(b.name));
       const installed = found().map(agent => {
         const lastSeen = Math.max(0, ...checked.filter(row => [agentKey(agent.id), agentKey(agent.name)].includes(agentKey(row.name)))
           .map(row => row.lastSeen ?? 0)) || null;
@@ -398,7 +432,8 @@ export function createAgentRules({ dataDir, platform, settings, inventory, seen,
             url: loopback(hubOrigin),
           } : null };
       });
-      return { installed, agents: checked };
+      return { installed, agents: checked, unknownTotal: inventory().unknownTotal ?? installed.filter(row => row.unknown).length,
+        unknownTruncated: Boolean(inventory().unknownTruncated) };
     },
   };
 }

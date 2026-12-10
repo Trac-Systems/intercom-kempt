@@ -1,5 +1,6 @@
 import { bytesLabel, dateLabel, pathLabel } from '../../finding-text.js';
 import { findingId } from '../../findings.js';
+import { advisoryEvidence } from '../../intel/advisories.js';
 import { compareVersions } from '../../intel/versions.js';
 
 function clipped(title) {
@@ -116,10 +117,10 @@ export function packageFindings(group, now, lookup, shouldStop, { os, home }) {
       kind, level, title: clipped(title), detail: location + '. ' + detail,
       paths: [...new Set(entries.flatMap(entry => [...entry.paths]))].slice(0, 50),
       expert: {
-        ecosystem, name, displayName, scope, versions, modifiedAt: observed.modifiedAt, size: observed.size, fixed: fix?.version,
-        advisories: entries.map(({ advisory, versions, evidence }) => ({
-          ...advisory, versions: [...versions].sort(), evidence: [...evidence],
-        })),
+        ecosystem, name, displayName, scope, versions: versions.slice(0, 25), versionsTotal: versions.length,
+        advisoriesTotal: entries.length, modifiedAt: observed.modifiedAt, size: observed.size, fixed: fix?.version,
+        advisories: (kind === 'advisory' ? entries : entries.slice(0, 50)).map(({ advisory, versions, evidence }) =>
+          advisoryEvidence({ ...advisory, versions: [...versions].sort(), evidence: [...evidence].slice(0, 4) })),
       },
       fix: fix?.command ?? '',
     }];

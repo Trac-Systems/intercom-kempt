@@ -22,15 +22,30 @@ const fault = (message, code) => workspaceError('registration', message, code);
 const onDeadline = (record, at) => !record.keptByOwner && at >= Date.parse(record.keepUntil);
 const recordFinding = record => findingId('registered', processKinds.has(record.kind) ? 'leftover-process' : 'agent-created', record.id);
 
-export function createRegistrations({ file, context, changed, now = Date.now, observe = observeProcesses }) {
+export function createRegistrations({ file, context, changed, log = () => {}, now = Date.now, observe = observeProcesses }) {
   const saved = readJsonOr(file, {});
-  let records = new Map((saved.records ?? []).map(record => [record.id, record]));
-  let sessions = new Map((saved.sessions ?? []).map(session => [session.id, session]));
+  const savedRecords = Array.isArray(saved.records) ? saved.records : [];
+  const savedSessions = Array.isArray(saved.sessions) ? saved.sessions : [];
+  const eligible = savedRecords.filter(row => typeof row?.id === 'string' && typeof row.agent === 'string');
+  const current = [...new Map(eligible.map(row => [row.id, row])).values()];
+  const loadedAt = now();
+  const retained = new Set(current.slice().sort((a, b) => Number(Boolean(b.keptByOwner)) - Number(Boolean(a.keptByOwner)) ||
+    Number(onDeadline(a, loadedAt)) - Number(onDeadline(b, loadedAt)) || b.createdAt - a.createdAt).slice(0, maxRecords).map(row => row.id));
+  let records = new Map(current.filter(row => retained.has(row.id)).map(row => [row.id, row]));
+  const referenced = new Set([...records.values()].map(row => row.session));
+  const candidates = [...new Map(savedSessions.filter(row => typeof row?.id === 'string').map(row => [row.id, row])).values()];
+  let sessions = new Map(candidates.sort((a, b) => Number(referenced.has(b.id)) - Number(referenced.has(a.id)) ||
+    Number(Boolean(a.ended)) - Number(Boolean(b.ended)) || b.at - a.at).slice(0, maxSessions).map(row => [row.id, row]));
+  if (records.size !== savedRecords.length || sessions.size !== savedSessions.length) {
+    log('Kempt normalized saved registration metadata. Registered files and processes were left in place.');
+    writeJson(file, { records: [...records.values()], sessions: [...sessions.values()] });
+  }
   const recent = new Map();
   const measured = new Map();
   let cursor = 0;
 
   function commit(nextRecords, nextSessions = sessions) {
+    if (nextRecords.size > maxRecords || nextSessions.size > maxSessions) throw fault('The registration list is full.', 'rate_limited');
     writeJson(file, { records: [...nextRecords.values()], sessions: [...nextSessions.values()] });
     records = nextRecords;
     sessions = nextSessions;

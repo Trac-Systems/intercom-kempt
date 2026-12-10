@@ -456,7 +456,9 @@ export async function scanAgents(ctx, { env = ctx.platform.os === process.platfo
     }
 
     agents.push({ id: def.id, name: def.name, installed, globalRulesFile: def.globalRulesFile ?? null,
-      hooks: { supported: !!def.hooks, kind: def.hooks ?? null }, files, history, ...counts });
+      hooks: { supported: !!def.hooks, kind: def.hooks ?? null }, files, filesTotal: configs.length,
+      filesTruncated: configs.length > 160, history, historyTotal: historySources.length,
+      historyTruncated: historySources.length > 100, ...counts });
   }
 
   for (const def of defs) {
@@ -499,7 +501,7 @@ export async function scanAgents(ctx, { env = ctx.platform.os === process.platfo
       const level = synced(s.file) ? 'alarm' : 'warn';
       add('secret', key, level, `${s.owner} stores a key for “${s.name}”`,
         `${location} The key is in plain text${level === 'alarm' ? ' in a synced folder' : ''}. Replace it and keep the replacement out of this file.`,
-        s.file, { ...facts, found: s.secrets.map(({ where, type, fingerprint }) => ({ where, type, fingerprint })) },
+        s.file, { ...facts, foundTotal: s.secrets.length, found: s.secrets.slice(0, 50).map(({ where, type, fingerprint }) => ({ where, type, fingerprint })) },
         'Replace the credential and use a supported environment reference or protected storage.');
     }
     if (s.preapproved) {
@@ -528,12 +530,22 @@ export async function scanAgents(ctx, { env = ctx.platform.os === process.platfo
         add(kind, key + (s.version ?? ''), bad ? 'alarm' : 'warn',
           bad ? `“${s.name}” uses a package known to be harmful` : `“${s.name}” uses a package with a reported security issue`,
           `${location} A public report names ${s.package}${s.version ? ' ' + s.version : ''}.`,
-          s.file, { ...facts, package: s.package, version: s.version, advisories: hits.slice(0, 20).map(h => ({ id: h.id, severity: h.severity, fixed: h.fixed, summary: h.summary, url: h.url })) },
+          s.file, { ...facts, package: s.package, version: s.version, advisoriesTotal: hits.length,
+            advisories: hits.slice(0, 20).map(h => ({ id: h.id, severity: h.severity, fixed: h.fixed?.slice(0, 25), fixedTotal: h.fixed?.length ?? 0, summary: h.summary, url: h.url })) },
           bad ? 'Disable this server and review any running copy.' : 'Check the public advisory and update to an affected-version replacement.');
       }
     }
   }
-  const inventory = { agents, servers: servers.map(({ owner, file, project, name, transport, command, origin, package: pkg, version, pinned, ecosystem, disabled, preapproved, secrets }) =>
+  const perFile = new Map(), retained = [];
+  for (const server of servers) {
+    if (retained.length >= 2000) break;
+    const count = perFile.get(server.file) ?? 0;
+    if (count >= 200) continue;
+    perFile.set(server.file, count + 1);
+    retained.push(server);
+  }
+  const inventory = { agents, unknownTotal: unknown.matched.size, unknownTruncated: unknown.truncated || unknown.matched.size > 100,
+    serversTotal: servers.length, servers: retained.map(({ owner, file, project, name, transport, command, origin, package: pkg, version, pinned, ecosystem, disabled, preapproved, secrets }) =>
     ({ owner, file, project, name, transport, command, origin, package: pkg, version, pinned, ecosystem, disabled, preapproved, secrets: secrets.length })), projectFiles: proj.found.length };
   return { findings, inventory, coverage };
 }
