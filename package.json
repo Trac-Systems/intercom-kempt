@@ -1,0 +1,19 @@
+{
+  "name": "intercom-kempt",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Kempt keeps your machine tidy and safe: space, memory, packages, agents, extensions, secrets and wallets",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "bin": {
+    "kempt": "bin/kempt.js"
+  },
+  "scripts": {
+    "start": "node bin/kempt.js start",
+    "test": "node --test --test-concurrency=1 \"test/**/*.test.js\""
+  },
+  "dependencies": {}
+}

@@ -1,0 +1,223 @@
+// Secrets at rest. Values are NEVER kept: findings carry type, place, line and an 8-hex fingerprint only.
+// Always on: well-known credential files (is a token stored in plain text, who can read it), SSH keys without a
+// passphrase. Opt-in (settings.secretsScan): .env files in projects, shell histories, agent chat histories (incremental).
+import { join, basename, sep } from 'node:path';
+import { lstat, open, readdir } from 'node:fs/promises';
+import { findingId } from '../findings.js';
+import { findSecrets, fingerprint } from '../secretlike.js';
+import { findSeeds } from '../seed.js';
+
+const stat = async p => { try { return await lstat(p); } catch { return null; } };
+const loose = st => st && process.platform !== 'win32' && (st.mode & 0o044) !== 0;
+export const SYNCED = /[\\/](Dropbox|OneDrive[^\\/]*|Google Drive|GoogleDrive[^\\/]*|iCloud Drive|Mobile Documents|Box|Nextcloud|pCloud Drive|Sync)[\\/]/iu;
+
+/** Well-known credential files: [label, path, detector(text) -> provider|null]. Detectors look at key NAMES. */
+export function credentialFiles(p) {
+  const h = p.home, win = p.os === 'win32';
+  const tokenLine = re => t => t.split(/\r?\n/u).some(l => re.test(l) && !/\$\{?[A-Z_][A-Z0-9_]*\}?\s*$/u.test(l));
+  return [
+    ['npm login token', join(h, '.npmrc'), tokenLine(/(_authToken|_auth|_password)\s*=\s*\S+/u), 'npm'],
+    ['PyPI upload token', join(h, '.pypirc'), tokenLine(/^\s*password\s*[=:]\s*\S+/u), 'PyPI'],
+    ['Saved logins for servers', join(h, win ? '_netrc' : '.netrc'), tokenLine(/\bpassword\s+\S+/u), 'netrc'],
+    ['Git passwords', join(h, '.git-credentials'), t => /^https?:\/\/[^:\s]+:[^@\s]+@/mu.test(t), 'Git'],
+    ['AWS keys', join(h, '.aws', 'credentials'), tokenLine(/aws_secret_access_key\s*=\s*\S+/u), 'AWS'],
+    ['Docker registry logins', join(h, '.docker', 'config.json'), t => /"auth"\s*:\s*"[A-Za-z0-9+/=]{8,}"/u.test(t), 'Docker'],
+    ['GitHub CLI token', join(win ? p.appData : p.xdgConfig, win ? 'GitHub CLI' : 'gh', 'hosts.yml'), tokenLine(/oauth_token:\s*\S+/u), 'GitHub'],
+    ['Cargo registry token', join(h, '.cargo', 'credentials.toml'), tokenLine(/token\s*=\s*"\S+"/u), 'crates.io'],
+    ['Composer tokens', join(h, '.composer', 'auth.json'), t => /"(github-oauth|bearer|http-basic)"/u.test(t), 'Composer'],
+    ['Kubernetes config', join(h, '.kube', 'config'), tokenLine(/(token|client-key-data|password):\s*\S+/u), 'Kubernetes'],
+    ['Hugging Face token', join(h, '.cache', 'huggingface', 'token'), t => /^hf_/u.test(t.trim()), 'Hugging Face'],
+    ['Gradle credentials', join(h, '.gradle', 'gradle.properties'), tokenLine(/(password|token|apiKey|secret)\w*\s*=\s*\S+/iu), 'Gradle'],
+  ];
+}
+
+async function sshKeys(ctx) {
+  const dir = join(ctx.platform.home, '.ssh');
+  let names = [];
+  try { names = (await readdir(dir)).filter(n => !n.endsWith('.pub') && !/^(known_hosts|config|authorized_keys)/u.test(n)); } catch { return []; }
+  const out = [];
+  for (const n of names.slice(0, 100)) {
+    const path = join(dir, n);
+    const st = await stat(path);
+    if (!st?.isFile() || st.size > 64 << 10) continue;
+    const text = await ctx.readText(path, 64 << 10);
+    if (!text || !/-----BEGIN [A-Z ]*PRIVATE KEY-----/u.test(text)) continue;
+    let encrypted = /ENCRYPTED|Proc-Type: 4,ENCRYPTED/u.test(text);
+    if (/BEGIN OPENSSH PRIVATE KEY/u.test(text)) {
+      try {
+        const b = Buffer.from(text.replace(/-----[^-]+-----|\s/gu, ''), 'base64');
+        const magic = 'openssh-key-v1\0';
+        if (b.toString('latin1', 0, magic.length) === magic) { const len = b.readUInt32BE(magic.length); encrypted = b.toString('latin1', magic.length + 4, magic.length + 4 + len) !== 'none'; }
+      } catch { /* unknown -> treat as encrypted */ encrypted = true; }
+    }
+    out.push({ path, name: n, encrypted, loose: loose(st) });
+  }
+  return out;
+}
+
+/** Read a file in chunks from `from`, call onChunk(text, baseLine). Bounded by maxBytes. Returns bytes read. */
+async function scanFile(path, from, maxBytes, onChunk) {
+  let fh; let read = 0;
+  try {
+    fh = await open(path, 'r');
+    const size = (await fh.stat()).size;
+    let pos = Math.min(from, size);
+    const buf = Buffer.alloc(4 << 20);
+    let carry = '';
+    while (pos < size && read < maxBytes) {
+      const { bytesRead } = await fh.read(buf, 0, Math.min(buf.length, size - pos), pos);
+      if (!bytesRead) break;
+      pos += bytesRead; read += bytesRead;
+      const text = carry + buf.subarray(0, bytesRead).toString('utf8');
+      const cut = text.lastIndexOf('\n');
+      const whole = cut >= 0 && pos < size ? text.slice(0, cut + 1) : text;
+      carry = cut >= 0 && pos < size ? text.slice(cut + 1).slice(-64 << 10) : '';
+      onChunk(whole);
+      await new Promise(r => setImmediate(r));
+    }
+    return { read, end: pos };
+  } catch { return { read, end: from }; } finally { await fh?.close(); }
+}
+
+const WALLET_PATHS = /(\.electrum[\\/]wallets|wallet\.dat\b|[\\/]keystore[\\/]UTC--|\.config[\\/]solana[\\/]id\.json|Ledger Live[\\/]app\.json|[\\/]Exodus[\\/]exodus\.wallet|Local Extension Settings[\\/](nkbihfbeogaeaoehlefnkodbefgpgknn|bfnaelmomeimhlpmgjnjophhpkkoljpa|ppbibelpcjmhbdihakflkdcoccbgbkpo|blcaacmeglnfblclocdgaomhopnfobof|idnnbdplmphpflfnlkomgpfbpcgelopg))/iu;
+
+function historySources(p) {
+  const h = p.home;
+  return [
+    { tool: 'Claude Code', root: join(h, '.claude', 'projects'), ext: '.jsonl' },
+    { tool: 'Codex', root: join(process.env.CODEX_HOME || join(h, '.codex'), 'sessions'), ext: '.jsonl' },
+    { tool: 'Gemini CLI', root: join(h, '.gemini', 'tmp'), ext: '.json' },
+    { tool: 'Copilot CLI', root: join(h, '.copilot', 'session-state'), ext: '.jsonl' },
+  ];
+}
+
+export default {
+  id: 'secrets',
+  title: 'Keys and passwords',
+  every: 12 * 3600_000,
+  async run(ctx) {
+    const findings = [], coverage = [], inv = { credentialFiles: [], sshKeys: 0, scanned: {} };
+    // 1. Credential files (always)
+    for (const [label, path, detect, provider] of credentialFiles(ctx.platform)) {
+      const st = await stat(path);
+      if (!st?.isFile()) continue;
+      const text = await ctx.readText(path, 1 << 20);
+      const has = text != null && detect(text);
+      inv.credentialFiles.push({ label, path, token: !!has, loose: loose(st) });
+      if (!has) continue;
+      const exposed = loose(st) || SYNCED.test(path);
+      findings.push({ id: findingId('secrets', 'secret', path), kind: 'secret', level: SYNCED.test(path) ? 'alarm' : loose(st) ? 'warn' : 'info',
+        title: exposed ? `${label} can be read by others` : `${label} stored in plain text`,
+        detail: exposed ? `${basename(path)} holds a ${provider} token and ${loose(st) ? 'other users on this machine can read it' : 'a sync service copies it'}. Replace the token.` : `${basename(path)} holds a ${provider} token. Normal for many tools; any program running as you can read it, including agents.`,
+        expert: { file: path, provider, readableByOthers: loose(st), synced: SYNCED.test(path) }, paths: [path],
+        fix: exposed ? (loose(st) ? `chmod 600 ${path}, then replace the token at ${provider}.` : `Move it out of the synced folder and replace the token at ${provider}.`) : undefined });
+    }
+    coverage.push({ area: 'secrets', source: 'Credential files', state: 'ok', note: inv.credentialFiles.length + ' found' });
+    // 2. SSH keys (always)
+    const keys = await sshKeys(ctx);
+    inv.sshKeys = keys.length;
+    for (const k of keys) {
+      if (k.loose) findings.push({ id: findingId('secrets', 'secret', k.path + 'loose'), kind: 'secret', level: 'warn', title: `SSH key “${k.name}” can be read by other users`,
+        detail: 'Anyone with an account on this machine can copy it and log in where it is accepted.', expert: { file: k.path }, paths: [k.path], fix: `chmod 600 ${k.path}` });
+      else if (!k.encrypted) findings.push({ id: findingId('secrets', 'secret', k.path + 'nopass'), kind: 'secret', level: 'info', title: `SSH key “${k.name}” has no passphrase`,
+        detail: 'Common, but any program running as you (including agents) can use it to log in to your servers.', expert: { file: k.path }, paths: [k.path], fix: `ssh-keygen -p -f ${k.path}` });
+    }
+    coverage.push({ area: 'secrets', source: 'SSH keys', state: 'ok', note: keys.length + ' keys' });
+
+    if (!ctx.settings.secretsScan) {
+      coverage.push({ area: 'secrets', source: 'Project .env files, shell history, agent chat histories', state: 'skipped', note: 'Turn on “Look for keys in files” in Settings' });
+      return { findings, coverage, inventory: inv };
+    }
+
+    // 3. Opt-in content scans. Group hits by fingerprint so one leaked key = one finding.
+    const byKey = new Map();
+    const note = (hit, place) => {
+      const k = byKey.get(hit.fingerprint) ?? { ...hit, places: [] };
+      if (k.places.length < 30) k.places.push(place);
+      byKey.set(hit.fingerprint, k);
+    };
+    const memoHits = ctx.memo.get('hits') ?? {};
+    // 3a. shell histories
+    const hist = ctx.platform.os === 'win32'
+      ? [join(ctx.platform.appData, 'Microsoft', 'Windows', 'PowerShell', 'PSReadLine', 'ConsoleHost_history.txt')]
+      : ['.bash_history', '.zsh_history', '.history', '.python_history', '.node_repl_history', '.psql_history', '.mysql_history'].map(n => join(ctx.platform.home, n));
+    for (const path of hist) {
+      const text = await ctx.readText(path, 32 << 20);
+      if (text == null) continue;
+      for (const h of findSecrets(text, { max: 50 })) note(h, { file: path, line: h.line, what: 'shell history' });
+    }
+    // 3b. .env files in project roots (bounded walk)
+    const roots = [ctx.platform.home, ...(ctx.settings.roots ?? [])];
+    const skip = new Set(['node_modules', '.git', 'Library', 'AppData', '.cache', '.npm', '.cargo', 'go', '.Trash', 'vendor', 'target', '.venv', 'venv']);
+    let envFiles = 0;
+    for (const root of roots) {
+      await ctx.walk(root, async ({ path, name, dirent }) => {
+        if (dirent.isDirectory()) return skip.has(name) || (ctx.settings.neverTouch ?? []).includes(path) ? 'skip' : undefined;
+        if (!/^\.env(\.[\w.-]+)?$/u.test(name) || /\.(example|sample|template|dist)$/u.test(name)) return;
+        const st = await stat(path);
+        if (!st?.isFile() || st.size > 1 << 20) return;
+        envFiles++;
+        const text = await ctx.readText(path, 1 << 20);
+        for (const h of findSecrets(text ?? '', { max: 20 })) note(h, { file: path, line: h.line, what: '.env file', synced: SYNCED.test(path), loose: loose(st) });
+      }, { maxDepth: root === ctx.platform.home ? 5 : 6, maxEntries: 400_000, maxMs: 45_000 });
+    }
+    inv.scanned.envFiles = envFiles;
+    // 3c. agent histories, incremental: only bytes added since the last run (offsets in memo); old hits kept in memo.
+    const offsets = ctx.memo.get('offsets') ?? {};
+    let budget = 1.5 * 2 ** 30, histBytes = 0;
+    const walletReads = new Map();
+    for (const src of historySources(ctx.platform)) {
+      const files = [];
+      await ctx.walk(src.root, async ({ path, dirent }) => { if (dirent.isFile() && path.endsWith(src.ext)) files.push(path); }, { maxDepth: 6, maxEntries: 200_000, maxMs: 20_000 });
+      if (!files.length) continue;
+      const stats = await Promise.all(files.map(async f => [f, await stat(f)]));
+      stats.sort((a, b) => (b[1]?.mtimeMs ?? 0) - (a[1]?.mtimeMs ?? 0));
+      for (const [f, st] of stats) {
+        if (!st || budget <= 0) break;
+        const prev = offsets[f] ?? 0;
+        if (st.size <= prev) continue;
+        const r = await scanFile(f, prev, budget, text => {
+          for (const h of findSecrets(text, { max: 50 })) memoHits[h.fingerprint + f] = { type: h.type, provider: h.provider, fingerprint: h.fingerprint, file: f, tool: src.tool };
+          if (ctx.settings.seedScan) for (const s of findSeeds(text, { max: 5 })) memoHits['seed' + s.fingerprint + f] = { seed: true, words: s.words, fingerprint: s.fingerprint, file: f, tool: src.tool };
+          for (const m of text.matchAll(new RegExp(WALLET_PATHS.source, 'giu'))) { const k = src.tool + '\0' + m[1].toLowerCase(); if (!walletReads.has(k)) walletReads.set(k, { tool: src.tool, file: f, what: m[1].slice(0, 80) }); }
+        });
+        budget -= r.read; histBytes += r.read;
+        offsets[f] = r.end;
+      }
+    }
+    for (const f of Object.keys(offsets)) if (!(await stat(f))) { delete offsets[f]; for (const k of Object.keys(memoHits)) if (memoHits[k].file === f) delete memoHits[k]; }
+    ctx.memo.set('offsets', offsets); ctx.memo.set('hits', memoHits);
+    inv.scanned.historyBytes = histBytes;
+    const pastWallet = ctx.memo.get('walletReads') ?? {};
+    for (const [k, v] of walletReads) pastWallet[k] = v;
+    ctx.memo.set('walletReads', pastWallet);
+    for (const h of Object.values(memoHits)) {
+      if (h.seed) continue;
+      note(h, { file: h.file, what: h.tool + ' chat history' });
+    }
+    // findings
+    for (const k of byKey.values()) {
+      const exposed = k.places.some(p => p.synced);
+      const where = [...new Set(k.places.map(p => p.what))];
+      findings.push({ id: findingId('secrets', 'secret', k.fingerprint), kind: 'secret', level: exposed ? 'alarm' : 'warn',
+        title: `${k.provider} key found in ${where.length === 1 ? where[0] : where.length + ' kinds of places'}${k.places.length > 1 ? ` (${k.places.length} files)` : ''}`,
+        detail: exposed ? 'One copy sits in a folder a sync service copies to the cloud. Treat the key as exposed and replace it.' : 'Any program running as you can read it there. Once you replace the key at the provider, the old copies are harmless.',
+        expert: { type: k.type, provider: k.provider, fingerprint: k.fingerprint, places: k.places.map(p => ({ file: p.file, line: p.line, what: p.what })) },
+        paths: [...new Set(k.places.map(p => p.file))].slice(0, 20), fix: `Replace this ${k.provider} key at the provider, then keep the new one in your keychain or a secrets manager.` });
+    }
+    for (const s of Object.values(memoHits).filter(h => h.seed)) {
+      findings.push({ id: findingId('secrets', 'seed-phrase', s.fingerprint), kind: 'seed-phrase', level: 'alarm', title: `A wallet recovery phrase is in a ${s.tool} chat history`,
+        detail: `A ${s.words}-word recovery phrase was pasted into an agent chat. Anyone with that text controls the wallet. Move the funds to a new wallet, then delete that chat.`,
+        expert: { file: s.file, words: s.words, fingerprint: s.fingerprint }, paths: [s.file], fix: 'Create a new wallet on a clean device, move the funds, then delete the chat file.' });
+    }
+    for (const w of Object.values(pastWallet)) {
+      findings.push({ id: findingId('secrets', 'wallet', w.tool + w.what), kind: 'wallet', level: 'warn', title: `${w.tool} touched a wallet file`,
+        detail: `A chat history mentions ${w.what}. Agents should never open wallet files; check that this was you asking for it.`, expert: w, paths: [w.file] });
+    }
+    coverage.push({ area: 'secrets', source: 'Agent chat histories', state: budget > 0 ? 'ok' : 'skipped', note: budget > 0 ? `${Math.round(histBytes / 2 ** 20)} MB new text read` : 'Partly read: the rest follows on the next run' });
+    coverage.push({ area: 'secrets', source: '.env files', state: 'ok', note: envFiles + ' files' });
+    return { findings, coverage, inventory: inv };
+  },
+};
+
+export const _test = { scanFile, sshKeys, fingerprint, sep };
