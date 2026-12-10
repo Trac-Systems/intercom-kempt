@@ -71,6 +71,11 @@ test('AgentHub delivery carries a task ID only, and cancelled tasks stay closed'
   assert.doesNotMatch(JSON.stringify(calls[0].body), /private|local note/u);
   assert.ok(calls[0].signal instanceof AbortSignal);
   assert.equal(calls[0].redirect, 'error');
+  // Until an agent picks it up, the person can paste the request instead (the Tasks page lists it with the text).
+  const listed = (await callTool(app, owner, 'tasks', { all: true })).tasks.find(x => x.id === record.id);
+  assert.equal(listed.copyText, 'Kempt asks your agent: ' + record.title + '. Start with kempt_task ' + JSON.stringify({ id: record.id }) + '.');
+  assert.doesNotMatch(listed.copyText, /private|local note/u);
   await callTool(app, owner, 'task_cancel', { id: record.id });
+  assert.equal((await callTool(app, owner, 'tasks', { all: true })).tasks.find(x => x.id === record.id).copyText, undefined);
   await assert.rejects(callTool(app, agent, 'task_update', { id: record.id, state: 'working' }), { code: 'conflict' });
 });

@@ -128,6 +128,8 @@ let proposals = [
 ];
 
 let tasks = [
+  { id: 't-9c1e', findingIds: ['secrets:keystore:ssh1'], title: 'Check and fix a Kempt finding', state: 'sent', createdAt: NOW - 3 * MIN, updatedAt: NOW - 3 * MIN,
+    sentVia: standalone ? 'copy' : 'agenthub', hubId: 'hub-32' },
   { id: 't-7f3a', findingIds: ['agents:mcp-server:hermes1', 'extensions:extension:e1'], title: 'Pin web-tools in Hermes and check QuickTab Notes', state: 'working', createdAt: NOW - 18 * MIN, updatedAt: NOW - 6 * MIN,
     sentVia: standalone ? 'copy' : 'agenthub', hubId: 'hub-31', agent: 'Claude Code', note: 'Pinned web-tools to 2.3.1. Looking at the extension next.' },
   { id: 't-51c2', findingIds: ['secrets:keystore:old1', 'garbage:log:old2'], title: 'Fix 2 items', state: 'done', createdAt: NOW - 5 * H, updatedAt: NOW - 4 * H, verifiedAt: NOW - 4 * H + 3 * MIN,
@@ -421,13 +423,13 @@ function status() {
   let reclaimable = 0;
   for (const f of shown()) { if (counts[f.level] !== undefined) counts[f.level]++; if (f.group === 'space' && f.actions.some(a => a.id === 'quarantine')) reclaimable += f.bytes; }
   return {
-    running: true, version: '0.2.0', machine: { name: 'mira-mbp', os: 'darwin', release: '25.6.0', arch: 'arm64', memory: vitals.memory.total, home: HOME },
+    running: true, version: '0.2.1', machine: { name: 'mira-mbp', os: 'darwin', release: '25.6.0', arch: 'arm64', memory: vitals.memory.total, home: HOME },
     counts, reclaimable, verdict: counts.alarm ? 'alarm' : counts.warn ? 'warn' : 'ok', vitals: mode === 'first' ? null : vitals, scans, scanning,
     intel: { feeds, indicators: 1 }, quarantine: summary(), agents: Object.values(agents).map(a => ({ name: a.name, lastSeen: a.lastSeen })),
     proposals: proposals.filter(p => p.state === 'open').length, port: 7461,
     tasks: { open: tasks.filter(t => ['queued', 'sent', 'working'].includes(t.state)).length },
     computers: machines.length, computersWarn: machines.filter(m => Date.now() - m.lastSeen > H).length,
-    hub: standalone ? { connected: false } : { connected: true, features: ['community'], links: { appSettings: HUB + '/apps/intercom-kempt/settings', pair: HUB + '/computers/pair', telegram: HUB + '/settings/telegram', agents: HUB + '/agents' } },
+    hub: standalone ? { connected: false } : { connected: true, agentsOnline: 0, features: ['community'], links: { appSettings: HUB + '/apps/intercom-kempt/settings', pair: HUB + '/computers/pair', telegram: HUB + '/settings/telegram', agents: HUB + '/agents' } },
   };
 }
 function setAside(id) {
@@ -582,7 +584,7 @@ const TOOLS = {
     return standalone ? { task: t, copyText: copyText(t) } : { task: t };
   },
   task_cancel: a => { const t = tasks.find(x => x.id === a.id) ?? fail('not_found', 'No such task'); t.state = 'cancelled'; t.updatedAt = Date.now(); emit('tasks'); return t; },
-  tasks: a => ({ tasks: tasks.filter(t => !a.state || t.state === a.state).map(t => (t.sentVia === 'copy' ? { ...t, copyText: copyText(t) } : t)) }),
+  tasks: a => ({ tasks: tasks.filter(t => !a.state || t.state === a.state).map(t => (['queued', 'sent', 'working'].includes(t.state) ? { ...t, copyText: copyText(t) } : t)) }),
   task: a => tasks.find(x => x.id === a.id) ?? fail('not_found', 'No such task'),
   agent_rule_preview: a => { const i = installed.find(x => x.id === a.agent) ?? fail('not_found', 'Unknown agent'); return { agent: i.id, file: i.rule?.file, text: RULE, exists: true }; },
   agent_rule_add: a => { const i = installed.find(x => x.id === a.agent) ?? fail('not_found', 'Unknown agent'); i.rule = { ...i.rule, added: true, at: Date.now() }; emit('rules'); return { ok: true, file: i.rule.file, backup: '~/.intercom-kempt/backups/' + i.id + '.md' }; },

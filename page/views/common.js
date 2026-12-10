@@ -165,7 +165,9 @@ export async function handToAgent(findings, note) {
 export function showCopyRequest(task, text) {
   const t = text || task?.copyText || '';
   const d = drawer('Request for your agent', h('div.k-stack',
-    h('p.k-muted', 'AgentHub is not connected, so Kempt cannot send this by itself. Copy the text and paste it into your agent (Claude Code, Codex, ...). Kempt checks the result itself when the agent reports back.'),
+    h('p.k-muted', task?.sentVia === 'agenthub'
+      ? 'Paste this into Claude Code or Codex with AgentHub connected. Kempt checks the result itself when the agent reports back.'
+      : 'AgentHub is not connected, so Kempt cannot send this by itself. Copy the text and paste it into your agent (Claude Code, Codex, ...). Kempt checks the result itself when the agent reports back.'),
     copyBox(t, 'Copy request for your agent'),
     h('button.k-btn.k-ghost.k-sm', { type: 'button', onclick: () => { d.close(); go('tasks'); } }, 'See it under Tasks', icon('right', 'k-s'))));
   return d;

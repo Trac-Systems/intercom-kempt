@@ -309,7 +309,7 @@ export async function startApp({ dataDir, port = 7461, scanners: only, noSchedul
       vitals: v, scans: Object.fromEntries(Object.entries(runs).map(([k, r]) => [k, { at: r.at, ok: r.ok, count: r.count }])),
       scanning: [...busy.keys()], intel: intel.status(), quarantine: quarantine.summary(),
       alerts: alerts.list().slice(0, 20), openTasks: tasks.openCount(), tasks: { open: tasks.openCount() },
-      hub: { connected: hub.available, features: [...featuresFromEnv(env)], links: hubLinks },
+      hub: { connected: hub.available, features: [...featuresFromEnv(env)], links: hubLinks, agentsOnline: liveAgentNames.length },
       agents: Object.values(agents).map(a => ({ name: a.name, lastSeen: a.lastSeen })), proposals: proposals.filter(p => p.state === 'open').length,
     };
   }

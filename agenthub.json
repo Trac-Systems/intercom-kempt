@@ -2,7 +2,7 @@
   "spec": 1,
   "id": "intercom-kempt",
   "name": "Kempt",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Keeps your machine tidy and safe: frees space safely, watches disk and memory, checks packages, extensions, agents, secrets and wallets",
   "toolPrefix": "kempt",
   "icon": "page/logo.svg",
@@ -14,7 +14,7 @@
   "source": {
     "type": "github",
     "repo": "Trac-Systems/intercom-kempt",
-    "tag": "v0.2.0",
+    "tag": "v0.2.1",
     "sha256": "TO_BE_FILLED_BY_RELEASE_PACK"
   },
   "runtime": {

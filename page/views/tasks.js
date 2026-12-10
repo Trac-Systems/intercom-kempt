@@ -38,6 +38,12 @@ function steps(t) {
     h('li', { class: i < at ? 'k-past' : i === at ? 'k-now' : '' }, h('i'), h('span', s === 'queued' ? 'Queued' : s === 'sent' ? 'Sent' : s === 'working' ? 'Working' : 'Checked'))));
 }
 
+function waitingLine() {
+  return data.status?.hub?.agentsOnline === 0
+    ? 'No agent is connected to AgentHub right now. Open Claude Code or Codex and paste the request.'
+    : 'Your agent picks this up the next time it uses AgentHub. To start now, paste the request into your agent.';
+}
+
 function taskCard(t) {
   const findings = data.findings ?? [];
   const ids = Array.isArray(t.findingIds) ? t.findingIds : [];
@@ -45,7 +51,9 @@ function taskCard(t) {
   const head = t.state === 'done' ? outcomeWord(t) : taskWord(t.state);
   const lvl = taskLevel(t.state, t.outcome);
   const acts = [];
-  if (t.sentVia === 'copy' && taskOpen(t)) acts.push(h('button.k-btn.k-sec.k-sm', { type: 'button', onclick: () => showCopyRequest(t, t.copyText) }, icon('file', 'k-s'), 'Copy request for your agent'));
+  // Not picked up yet: AgentHub keeps the task until an agent next uses AgentHub. Say so, and offer the text to paste.
+  const waiting = t.state === 'queued' || t.state === 'sent';
+  if (waiting || (t.sentVia === 'copy' && taskOpen(t))) acts.push(h('button.k-btn.k-sec.k-sm', { type: 'button', onclick: () => showCopyRequest(t, t.copyText) }, icon('file', 'k-s'), 'Copy request for your agent'));
   if (taskOpen(t)) {
     const c = h('button.k-btn.k-ghost.k-sm', { type: 'button' }, 'Cancel task');
     c.addEventListener('click', () => busy(c, async () => {
@@ -59,6 +67,7 @@ function taskCard(t) {
     h('div.k-fcard-h', pill(lvl === 'off' ? 'info' : lvl, head), h('span.k-dim', via + ' · ' + ago(t.createdAt)), t.agent ? h('span.k-tag', t.agent) : null),
     h('h3', t.title || 'Task'),
     steps(t),
+    waiting && t.sentVia === 'agenthub' ? h('p.k-muted', waitingLine()) : null,
     t.note ? h('p.k-note', { title: 'Written by the agent' }, '“' + t.note + '”') : null,
     h('div.k-tfind', shown.map(id => {
       const f = findings.find(x => x.id === id);

@@ -40,6 +40,8 @@ export function createTasks({ file, store, scan, hub, platform, changed, log, no
   const deliveries = new Set();
   let closed = false;
   const snapshot = task => structuredClone(task);
+  // Open tasks carry the request text, so the person can also paste it into an agent when none picks the task up.
+  const withCopy = task => ({ ...snapshot(task), ...(open.has(task.state) ? { copyText: copyText(task) } : {}) });
   const factsFile = id => file(join('task-facts', id + '.json'));
   const save = () => { writeJson(location, [...records.values()]); changed('tasks'); };
   const requireTask = id => {
@@ -61,7 +63,7 @@ export function createTasks({ file, store, scan, hub, platform, changed, log, no
       const finding = store.get(fid);
       return finding ? facts(finding, platform.os) : { ...previous[fid], id: fid, present: false };
     });
-    return { ...snapshot(task), findings, ...(task.sentVia === 'copy' && open.has(task.state) ? { copyText: copyText(task) } : {}) };
+    return { ...withCopy(task), findings };
   }
 
   async function create(findingIds, note) {
@@ -167,7 +169,7 @@ export function createTasks({ file, store, scan, hub, platform, changed, log, no
     openCount: () => [...records.values()].filter(task => open.has(task.state)).length,
     // all: every recent task (closed ones too, newest 50) so the person can see verified outcomes.
     list: (state, all = false) => ({ tasks: [...records.values()].filter(task => state ? task.state === state : all || open.has(task.state))
-      .reverse().slice(0, all ? 50 : undefined).map(snapshot) }),
+      .reverse().slice(0, all ? 50 : undefined).map(withCopy) }),
     cancel(id) {
       const task = requireTask(id);
       if (task.state !== 'cancelled') {
