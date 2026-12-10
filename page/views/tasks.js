@@ -40,8 +40,8 @@ function steps(t) {
 
 function waitingLine() {
   return data.status?.hub?.agentsOnline === 0
-    ? 'No agent is connected to AgentHub right now. Open Claude Code or Codex and paste the request.'
-    : 'Your agent picks this up the next time it uses AgentHub. To start now, paste the request into your agent.';
+    ? 'No agent is connected to AgentHub. Open Claude Code and send it any message, or paste the request.'
+    : 'An open Claude Code session picks this up within seconds. Codex picks it up the next time it uses AgentHub.';
 }
 
 function taskCard(t) {
@@ -51,7 +51,8 @@ function taskCard(t) {
   const head = t.state === 'done' ? outcomeWord(t) : taskWord(t.state);
   const lvl = taskLevel(t.state, t.outcome);
   const acts = [];
-  // Not picked up yet: AgentHub keeps the task until an agent next uses AgentHub. Say so, and offer the text to paste.
+  // Not picked up yet: Claude Code sessions watch the AgentHub inbox (AgentHub 0.2.44), other agents see the task on
+  // their next AgentHub call. Say so, and offer the text to paste.
   const waiting = t.state === 'queued' || t.state === 'sent';
   if (waiting || (t.sentVia === 'copy' && taskOpen(t))) acts.push(h('button.k-btn.k-sec.k-sm', { type: 'button', onclick: () => showCopyRequest(t, t.copyText) }, icon('file', 'k-s'), 'Copy request for your agent'));
   if (taskOpen(t)) {
