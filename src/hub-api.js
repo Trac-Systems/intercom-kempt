@@ -81,6 +81,15 @@ export function createHub(config, { fetchImpl = globalThis.fetch, log = () => {}
     task: t => call('POST', '/tasks', t),
     machines: () => call('GET', '/machines'),
     agents: () => call('GET', '/agents'),
+    // This app's own agent schedule (AgentHub 0.2.45). Older hubs answer 404: no schedule known.
+    async agentLoop() {
+      if (!config) return null;
+      try { return await call('GET', '/agent-loop'); }
+      catch (error) {
+        if (error.status === 404 || error.status === 403) return null;
+        throw error;
+      }
+    },
     async apps() {
       try { return await call('GET', '/apps'); }
       catch (error) {

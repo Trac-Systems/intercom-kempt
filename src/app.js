@@ -317,6 +317,14 @@ export async function startApp({ dataDir, port = 7461, scanners: only, noSchedul
   const app = {
     version, dataDir, settings, store, stats, intel, quarantine, platform, log, status, scan, scanAll, inventory, runs, agents, proposals, hub, tasks, alerts, agentRules,
     community, machines: computers.list, hubLinks, registrations,
+    // When AgentHub runs Kempt's agent (Community intel): on/off, agent, next and last run. Null without AgentHub.
+    async agentSchedule() {
+      try {
+        const view = await hub.agentLoop?.();
+        const s = view?.schedule;
+        return s ? { enabled: s.enabled === true, agent: s.agent, everyHours: s.everyHours, nextRun: s.nextRun, running: view.running === true } : view ? { enabled: false } : null;
+      } catch { return null; }
+    },
     browserSites: id => Date.now() - inventory.usage?.at <= 5 * 60_000 ? browserSites?.get(id) ?? [] : [],
     checkPath: (args, caller) => checkPath({ ctx: localContext(), quarantine, registrations }, args, caller),
     agentName: caller => callerNames.get(caller.id),

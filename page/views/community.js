@@ -32,12 +32,29 @@ function view() {
       run ? [
         h('p', run.summary || 'Your agent read the community feed.'),
         h('div.k-runstats.k-num', h('span', h('b', String(run.posted ?? 0)), ' posted'), h('span', h('b', String(run.replied ?? 0)), ' replied'), h('span', h('b', String(run.verdicts ?? 0)), ' ' + plural(run.verdicts ?? 0, 'verdict'))),
-      ] : h('p.k-muted', 'Your agent has not run yet. AgentHub starts it a few times a day.')),
+      ] : h('p.k-muted', 'Your agent has not run yet.'),
+      scheduleLine(c)),
     h('section.k-card.k-list',
       sectionHead('Tips', tipDot('Posts from the Kempt community on Rocket. They are only reports: Kempt never runs or installs anything a post says. A confirmed tip can only add a warning.')),
       tips.length ? tips.map(tipRow) : empty('globe', 'No tips yet', 'Tips show up here after your agent reads the community feed.')),
     gaps.length ? gapsCard(gaps) : null,
     h('div.k-rule', icon('lock', 'k-s'), h('p', h('b', 'Shared without anything personal. '), 'Posts never contain paths, user or computer names, or keys. Kempt itself never goes online for this: your agent does, through AgentHub and Rocket.')));
+}
+
+// When AgentHub runs the agent next, or that it does not run at all (no schedule on).
+const AGENT = { claude: 'Claude Code', codex: 'Codex' };
+function scheduleLine(c) {
+  const s = c.agentRun;
+  if (!s) return null;
+  if (s.running) return h('p.k-small.k-muted', icon('clock', 'k-xs'), ' Your agent is running now.');
+  if (!s.enabled) {
+    const url = c.settingsUrl ?? data.status?.hub?.links?.appSettings;
+    return h('div.k-hint', icon('shieldalert', 'k-s k-warn'), h('div', h('p', h('b', 'Your agent does not run. '), 'Its schedule in AgentHub is off, so nothing reads or shares tips.'),
+      url ? h('a.k-btn.k-sec.k-sm', { href: url, target: '_top' }, icon('ext', 'k-s'), 'Turn it on in AgentHub') : null));
+  }
+  const next = s.nextRun ? Date.parse(s.nextRun) : NaN;
+  const when = !Number.isFinite(next) ? '' : next <= Date.now() ? ' · next run starts now' : ' · next run ' + new Date(next).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  return h('p.k-small.k-muted', icon('clock', 'k-xs'), ' Runs every ' + s.everyHours + ' h with ' + (AGENT[s.agent] ?? s.agent) + when);
 }
 
 export function gapsCard(gaps) {
@@ -75,7 +92,7 @@ function off(c) {
       h('span.k-shield.k-busy.k-still', icon('globe')),
       h('div.k-t',
         h('b', 'Hear about bad packages and extensions early, from people who run Kempt too.'),
-        h('p.k-muted', 'Your agent reads the Kempt community on Rocket a few times a day, checks each report and shares what it finds, without anything personal. It needs Rocket and AgentHub; Kempt itself never goes online for this.'),
+        h('p.k-muted', 'Your agent reads the Kempt community on Rocket every 8 hours, checks each report and shares what it finds, without anything personal. Turning it on in AgentHub starts the first run right away. It needs Rocket and AgentHub; Kempt itself never goes online for this.'),
         h('div.k-acts', url ? h('a.k-btn.k-go', { href: url, target: '_top' }, icon('ext', 'k-s'), 'Turn on in AgentHub')
           : h('span.k-small.k-muted', 'Turn it on in AgentHub: Apps > Kempt > Community.')))));
 }

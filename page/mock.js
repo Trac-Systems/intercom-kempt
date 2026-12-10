@@ -8,7 +8,7 @@ const NOW = Date.now();
 const MIN = 60_000, H = 3600_000, D = 24 * H, WEEK = 7 * D;
 const GB = 1e9, MB = 1e6;
 const HOME = '/Users/mira';
-const mode = mockMode === 'alarm' ? 'alarm' : mockMode === 'first' ? 'first' : 'calm';
+const mode = mockMode === 'alarm' ? 'alarm' : mockMode === 'first' ? 'first' : mockMode === 'agentoff' ? 'agentoff' : 'calm';
 const standalone = mockMode === 'standalone';
 const HUB = 'http://127.0.0.1:7400/#';
 const driveKeys = { main: '0123456789a0', work: '0123456789a1', backup: '0123456789a2', usb: '0123456789a3' };
@@ -423,7 +423,7 @@ function status() {
   let reclaimable = 0;
   for (const f of shown()) { if (counts[f.level] !== undefined) counts[f.level]++; if (f.group === 'space' && f.actions.some(a => a.id === 'quarantine')) reclaimable += f.bytes; }
   return {
-    running: true, version: '0.2.2', machine: { name: 'mira-mbp', os: 'darwin', release: '25.6.0', arch: 'arm64', memory: vitals.memory.total, home: HOME },
+    running: true, version: '0.2.3', machine: { name: 'mira-mbp', os: 'darwin', release: '25.6.0', arch: 'arm64', memory: vitals.memory.total, home: HOME },
     counts, reclaimable, verdict: counts.alarm ? 'alarm' : counts.warn ? 'warn' : 'ok', vitals: mode === 'first' ? null : vitals, scans, scanning,
     intel: { feeds, indicators: 1 }, quarantine: summary(), agents: Object.values(agents).map(a => ({ name: a.name, lastSeen: a.lastSeen })),
     proposals: proposals.filter(p => p.state === 'open').length, port: 7461,
@@ -592,7 +592,7 @@ const TOOLS = {
   agent_hook_add: a => { const i = installed.find(x => x.id === a.agent && x.hook?.supported) ?? fail('not_found', 'This agent has no start hooks'); i.hook.added = true; emit('rules'); return { ok: true }; },
   agent_hook_remove: a => { const i = installed.find(x => x.id === a.agent) ?? fail('not_found', 'Unknown agent'); if (i.hook) i.hook.added = false; emit('rules'); return { ok: true }; },
   machines: () => ({ hub: !standalone, self: null, machines, pairUrl: standalone ? null : HUB + '/computers/pair' }),
-  community: () => community,
+  community: () => ({ ...community, agentRun: standalone ? null : mode === 'agentoff' ? { enabled: false } : { enabled: true, agent: 'claude', everyHours: 8, nextRun: new Date(NOW + 5 * H + 20 * MIN).toISOString(), running: false } }),
   // Agent-side tools (the dashboard never calls them; present so the preview knows every tool).
   task_update: a => { const t = tasks.find(x => x.id === a.id) ?? fail('not_found', 'No such task'); t.state = a.state; t.updatedAt = Date.now(); emit('tasks'); return t; },
   community_brief: () => ({ enabled: community.on, communityId: community.communityId, tips: community.tips ?? [], gaps: community.gaps ?? [], lastRun: community.lastRun ?? null }),

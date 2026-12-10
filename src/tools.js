@@ -199,7 +199,8 @@ export const TOOLS = [
         ...proposalView(app, caller) };
     } },
   { name: 'community', who: 'owner', description: 'Community intel for the dashboard: tips, reputation, verdicts, gaps.',
-    inputSchema: obj(), run: app => ({ ...app.community.pageView(), settingsUrl: app.hubLinks?.appSettings ?? null }) },
+    inputSchema: obj(), run: async app => ({ ...app.community.pageView(), settingsUrl: app.hubLinks?.appSettings ?? null,
+      agentRun: await app.agentSchedule() }) },
   { name: 'agent_rule_preview', who: 'all', description: 'Show the exact Kempt rule and start hook offered for this agent.',
     inputSchema: obj({ agent: str(80) }, ['agent']), run: (app, a) => app.agentRules.preview(a.agent) },
   { name: 'agent_rule_add', who: 'owner', description: 'Add the marked Kempt rule to this agent’s global instructions.',
